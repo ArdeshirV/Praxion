@@ -1,5 +1,17 @@
 # 📜 Changelog
 
+## 0.22.40 — 2026-12-22
+
+### Fixed — pre-dispatch reservation classification
+- Only failures that conclusively prove the paid request never left the
+  process (`CREDENTIAL_MISSING`, local `CONTEXT_EXHAUSTED`) release a paid
+  reservation; every other failure (timeout, connection drop, HTTP status,
+  malformed body, cancellation) keeps the conservative estimate consumed.
+- Reservation store reuses the unified schema opener (`open()`), keeping
+  observation, authorization, decision and reservation tables in one place.
+- Test `TestPaidCredentialMissingReleasesReservation`.
+
+
 ## 0.22.39 — 2026-12-22
 
 ### Added — durable paid-attempt reservations and reconciliation

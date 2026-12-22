@@ -4,9 +4,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
-	"strings"
 	"time"
 )
 
@@ -110,7 +107,7 @@ func (e Experience) ReserveAttempt(projectID, taskID, executionID, endpointID st
 		return Reservation{}, errors.New("reservation estimate must not be negative")
 	}
 	totalTokens := estIn + estOut
-	db, err := e.openNoSchema()
+	db, err := e.open()
 	if err != nil {
 		return Reservation{}, err
 	}
@@ -174,7 +171,7 @@ func (e Experience) ReserveAttempt(projectID, taskID, executionID, endpointID st
 
 // MarkReservationDispatched records that the reserved request was sent.
 func (e Experience) MarkReservationDispatched(id string) error {
-	db, err := e.openNoSchema()
+	db, err := e.open()
 	if err != nil {
 		return err
 	}
@@ -212,7 +209,7 @@ type FinalizeOutcome struct {
 //   - repeated finalize on an already reconciled/unknown reservation is a no-op
 //     (idempotent, never double-accounts).
 func (e Experience) FinalizeReservation(id string, out FinalizeOutcome) error {
-	db, err := e.openNoSchema()
+	db, err := e.open()
 	if err != nil {
 		return err
 	}
@@ -323,7 +320,7 @@ func (e Experience) ReconcileInterruptedReservations(projectID string, execution
 	if e.Path == "" || len(executionIDs) == 0 {
 		return nil, nil
 	}
-	db, err := e.openNoSchema()
+	db, err := e.open()
 	if err != nil {
 		return nil, err
 	}
@@ -363,7 +360,7 @@ func (e Experience) ReconcileInterruptedReservations(projectID string, execution
 // ListReservations returns reservations for a task (or all when empty),
 // ordered chronologically.
 func (e Experience) ListReservations(projectID, taskID string) ([]Reservation, error) {
-	db, err := e.openNoSchema()
+	db, err := e.open()
 	if err != nil {
 		return nil, err
 	}
@@ -410,21 +407,4 @@ func (e Experience) ListReservations(projectID, taskID string) ([]Reservation, e
 		out = append(out, r)
 	}
 	return out, rows.Err()
-}
-
-// openNoSchema opens the DB without applying the older schema (callers apply
-// the specific table they need; used to keep reservation code independent).
-func (e Experience) openNoSchema() (*sql.DB, error) {
-	if strings.TrimSpace(e.Path) == "" {
-		return nil, errors.New("experience store path is empty")
-	}
-	if err := os.MkdirAll(filepath.Dir(e.Path), 0o700); err != nil {
-		return nil, err
-	}
-	dsn := "file:" + e.Path + "?_pragma=busy_timeout(10000)&_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)"
-	db, err := sql.Open("sqlite", dsn)
-	if err != nil {
-		return nil, err
-	}
-	return db, nil
 }
