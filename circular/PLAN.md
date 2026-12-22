@@ -96,7 +96,7 @@ Status legend: NOT_STARTED / IN_PROGRESS / IMPLEMENTED / VERIFIED.
 ## Final state
 
 - Version: 0.22.34
-- Git: milestone commit on main (see `git log`); no push performed
+- Git: milestone commits on main `1f94ed3`, `9740fa9`; no push performed
 - Build: `go build ./...` PASS; `go vet ./...` PASS
 - Tests: `go test ./... -count=1` PASS; `-race` PASS
 - Cross-compile: windows/amd64, darwin/arm64 PASS
