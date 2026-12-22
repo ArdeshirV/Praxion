@@ -1,12 +1,26 @@
-# Operations Runbook
+# 🛠️ Operations Runbook
 
-## Requirements
+> Day-2 operations for Praxion. Legend: ✅ verified · 🟡 partial · ⏳ not tested · 🚫 deferred
+
+## 📋 Contents
+
+- [Requirements](#-requirements)
+- [Daily operation](#-daily-operation)
+- [Waiting / blocked tasks](#-task-waiting--blocked-states)
+- [Crash recovery](#-after-a-crash--interruption)
+- [No-progress](#-no-progress-termination)
+- [Configuration](#-configuration)
+- [REST API](#-local-rest-api)
+- [Limitations](#-known-limitations-verified-not-hidden)
+
+
+## 📦 Requirements
 
 - Go 1.26+ (build); the SQLite driver is embedded (`modernc.org/sqlite`), no
   `sqlite3` binary is required at runtime; POSIX shell for task commands that
   use `sh -c` on Unix.
 
-## Daily operation
+## 🌅 Daily operation
 
 ```sh
 praxion doctor                 # storage + journal integrity first
@@ -15,7 +29,7 @@ praxion run --project P        # or: praxion continue --project P
 praxion report --project P
 ```
 
-## Task waiting / blocked states
+## ⏳ Task waiting / blocked states
 
 A failed execution attempt does not fail the Task. Inspect `praxion task inspect
 <id>`: the Task is `WAITING` (or `BLOCKED` when retry budget is exhausted) with
@@ -30,7 +44,7 @@ praxion task state <id> --to READY --reason "blocker resolved"
 praxion run --project P
 ```
 
-## After a crash / interruption
+## ♻️ After a crash / interruption
 
 ```sh
 praxion recover --project P
@@ -40,14 +54,14 @@ RUNNING tasks whose recorded executor process no longer exists are requeued for
 a bounded retry; tasks on foreign hosts or with live executors are preserved
 and reported. Nothing is blindly repeated: liveness is probed before requeue.
 
-## No-progress termination
+## 🛑 No-progress termination
 
 After 10 (configurable) consecutive `praxion continue` commands without
 meaningful progress, the lifecycle stops. All state is preserved. Issue any
 other praxion command (e.g. create a task or approve one) to reset the counter,
 or `praxion activate --project P` to resume.
 
-## Configuration
+## ⚙️ Configuration
 
 `.praxion/config.json`:
 
@@ -61,7 +75,7 @@ or `praxion activate --project P` to resume.
 
 Validate with `praxion config validate`.
 
-## Local REST API
+## 🌐 Local REST API
 
 ```sh
 praxion serve --addr 127.0.0.1:7331   # set PRAXION_API_TOKEN to require auth
@@ -75,7 +89,7 @@ the CLI; the API cannot bypass the state machine, dependency validation, or
 risk policy. Bind to localhost only; the API performs no TLS and assumes a
 trusted local network (use a reverse proxy for anything beyond that).
 
-## Known limitations (verified, not hidden)
+## 🚧 Known limitations (verified, not hidden)
 
 - Storage is embedded SQLite (`modernc.org/sqlite`): no external `sqlite3`
   binary is needed. Schema is applied idempotently and additive migrations

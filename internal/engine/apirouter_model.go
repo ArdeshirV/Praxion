@@ -66,10 +66,26 @@ func (e Engine) runModelTaskViaAPIRouter(ctx context.Context, t core.Task, proje
 		// Re-check paid authorization immediately before dispatch.
 		paid := strings.EqualFold(ep.Billing, apirouter.BillingPaid)
 		if paid {
-			_, err = router.PaidAuth.GetAuthorization(projectID, t.ID, endpointID)
-			if err != nil {
+			auth, aerr := router.PaidAuth.GetAuthorization(projectID, t.ID, endpointID)
+			if aerr != nil {
 				exclude = append(exclude, endpointID)
-				lastErr = fmt.Errorf("paid endpoint %s requires authorization: %w", endpointID, err)
+				lastErr = fmt.Errorf("paid endpoint %s requires authorization: %w", endpointID, aerr)
+				continue
+			}
+			if auth.UsedCostUSD >= auth.MaxCostUSD || auth.UsedTokens >= auth.MaxTokens {
+				exclude = append(exclude, endpointID)
+				lastErr = fmt.Errorf("paid endpoint %s authorization exhausted", endpointID)
+				continue
+			}
+			if req.EstimateTokens > 0 && auth.UsedTokens+req.EstimateTokens > auth.MaxTokens {
+				exclude = append(exclude, endpointID)
+				lastErr = fmt.Errorf("paid endpoint %s: estimated tokens %d exceed remaining authorized %d", endpointID, req.EstimateTokens, auth.MaxTokens-auth.UsedTokens)
+				continue
+			}
+			estCost := endpointEstimate(ep, req.EstimateTokens)
+			if estCost > auth.MaxCostUSD-auth.UsedCostUSD {
+				exclude = append(exclude, endpointID)
+				lastErr = fmt.Errorf("paid endpoint %s: estimated cost $%.4f exceeds remaining authorized $%.4f", endpointID, estCost, auth.MaxCostUSD-auth.UsedCostUSD)
 				continue
 			}
 		}
@@ -169,7 +185,7 @@ func (e Engine) runModelTaskViaAPIRouter(ctx context.Context, t core.Task, proje
 			Classification: "INFERRED",
 			Output:         res.Content,
 			ExitCode:       0,
-			Environment:    fmt.Sprintf("endpoint=%s model=%s latency_ms=%d cost_usd=%.6f billing=%s", endpointID, ep.Model, res.LatencyMillis, res.Cost, strings.ToUpper(ep.Billing)),
+			Environment:    fmt.Sprintf("endpoint=%s model=%s latency_ms=%d cost_usd=%.6f estimated_cost_usd=%.6f billing=%s", endpointID, ep.Model, res.LatencyMillis, res.Cost, endpointEstimate(ep, req.EstimateTokens), strings.ToUpper(ep.Billing)),
 			Limitations: fmt.Sprintf("model-generated content (E5) — not independently verified unless a verify command passes; endpoint=%s model=%s tokens=%d%s%s",
 				endpointID, ep.Model, res.PromptTokens+res.CompletionTokens, cacheNote(res, plan), selectedNote(dec)),
 			CostUSD: res.Cost,

@@ -1,6 +1,19 @@
-# Architecture Overview
+# 🏛️ Architecture Overview
 
-## Decisions (ADRs, condensed)
+> **Praxion** is a modular monolith in Go: deterministic governance + evidence-first execution.
+> Legend: ✅ verified · 🟡 implemented/partial · ⏳ not tested · 🚫 deferred
+
+## 🗺️ Contents
+
+- [ADRs](#-decisions-adrs-condensed)
+- [Execution pipeline](#-execution-pipeline)
+- [Recovery](#-recovery)
+- [Extension points](#-extension-points)
+- [Prompt cache](#-prompt-cache-optimization)
+- [API-centric router](#-api-centric-intelligent-router)
+
+
+## 📐 Decisions (ADRs, condensed)
 
 **ADR-001 — Modular monolith in Go.**
 Logical subsystems (core, engine, harness, models, discovery, decomposition,
@@ -40,7 +53,7 @@ ACTIVE, a command, completed dependencies, and (for R2/R3) a human approval
 digest over the exact task package. Concurrency safety requires mutually
 conflict-free workspaces/resources, enforced by the scheduler's batch selection.
 
-## Execution pipeline
+## ⚙️ Execution pipeline
 
 READY → ASSIGNED → RUNNING → (execute via harness) → evidence recorded (E2,
 PASS/FAIL, output, exit code, limitations) → REVIEW_REQUIRED →
@@ -66,14 +79,14 @@ cooldown, half-open probe) is persisted in state and shared by workers across
 restarts. `model_fallback` selects a capability-compatible authorized
 alternative model/provider and records the transition in evidence.
 
-## Recovery
+## 🛠️ Recovery
 
 Executors stamp host+pid on RUNNING. `praxion recover` probes actual process
 liveness: dead executors are requeued (BLOCKED → READY, retries incremented,
 BLOCKED preserved for human review when retries are exhausted); live executors
 and foreign hosts are never force-requeued.
 
-## Extension points
+## 🔌 Extension points
 
 - Harness: implement the `harness.Harness` interface for remote/agent adapters.
 - Storage: replace `core.Store` transport with an embedded SQLite driver when
@@ -82,7 +95,7 @@ and foreign hosts are never force-requeued.
   around the deterministic core; none are claimed today.
 
 
-## Prompt cache optimization
+## 🧠 Prompt cache optimization
 
 `internal/models/prompt.go` compiles stable system/harness/skill components
 into a deterministic prefix (sorted, deduplicated, hashed) separate from the
@@ -93,7 +106,7 @@ metrics and `cache_cost_per_1k_in` are present. Unreported metrics stay zero. An
 cache creation + cache read; only cache reads receive the discounted
 `cache_cost_per_1k_in` price.
 
-## API-centric intelligent router
+## 🔀 API-centric intelligent router
 
 `internal/apirouter` evaluates API endpoints independently of model names and
 uses an OpenAI-compatible call per endpoint. `config.go` resolves project
@@ -107,3 +120,7 @@ double counting, applies confidence-aware scoring over verified task-specific
 performance, and returns explainable candidates. The engine records HTTP,
 latency, token, cost and outcome observations to both scopes and supports
 bounded failover across eligible endpoints without repeating completed work.
+Recent outcomes are tracked separately in a rolling window; degradation versus
+the historical rate lowers the score and is reported in candidate reasons.
+Paid authorizations enforce both cost and estimated-token limits at selection
+and immediately before dispatch.

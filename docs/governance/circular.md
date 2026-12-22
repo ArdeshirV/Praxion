@@ -1,4 +1,18 @@
-# Circular — Continuous Execution (implementation notes)
+# 🔁 Circular — Continuous Execution
+
+> Implementation notes. One `praxion continue` = one persisted execution cycle.
+
+## 📋 Contents
+
+- [Cycle](#-cycle)
+- [No-progress termination](#-no-progress-termination)
+- [Lifecycle states](#-lifecycle-states-per-project)
+- [Project continuity](#-project-continuity-circular)
+- [Model-driven Circular](#-model-driven-circular)
+- [Limits](#-what-remains-outside-the-deterministic-core)
+
+
+## 🌀 Cycle
 
 One `praxion continue` = one execution cycle:
 
@@ -11,7 +25,7 @@ One `praxion continue` = one execution cycle:
 4. Record evidence and state transitions in the journal.
 5. Repeat until nothing is executable.
 
-## No-progress termination
+## 🛑 No-progress termination
 
 The counter lives in the store (`no_progress` on the project), incremented only
 by `praxion continue` when a cycle produced no meaningful progress (no task
@@ -27,20 +41,20 @@ all state preserved and a report printed. `continue` on a STOPPED project is
 refused until a different command resets the counter. External interruptions
 (crashes, power loss) are handled by `praxion recover`, not by the counter.
 
-## Lifecycle states (per project)
+## 🔄 Lifecycle states (per project)
 
 - `continuous_development`: ACTIVE / PAUSED / STOPPED (`pause`, `stop`, `activate`)
 - `execution_status`: WAITING / TERMINATED
 - progress counters: `progress` (completed work units), `no_progress`,
   `last_progress`.
 
-## Project Continuity (`.circular/`)
+## 💾 Project Continuity (`.circular/`)
 
 Since v0.16.0, Praxion maintains a human-readable continuity context in
 `.circular/context.json` that preserves project state across process boundaries.
 This enables recovery and continuation without depending on conversational memory.
 
-### Continuity Context
+### 📦 Continuity Context
 
 The context stores:
 - Project objective, status, current milestone
@@ -50,7 +64,7 @@ The context stores:
 - Evidence references (last 50)
 - Recovery information (checkpoint revision, journal sequence, interrupted tasks)
 
-### Context Reconstruction
+### 🔍 Context Reconstruction
 
 A new process reconstructs full project context by:
 1. Loading circular context (`.circular/context.json`)
@@ -61,21 +75,21 @@ A new process reconstructs full project context by:
 6. Reconciling all sources and detecting inconsistencies
 7. Determining next actionable step
 
-### CLI Commands
+### 🖥️ CLI Commands
 
 - `praxion circular context` — display current continuity context
 - `praxion circular reconstruct --project <id> [--save]` — full reconstruction
 - `praxion circular validate --project <id>` — integrity check across layers
 - `praxion circular update --project <id>` — sync context from current state
 
-### Interrupted Execution Recovery
+### ♻️ Interrupted Execution Recovery
 
 - `praxion recover --project <id>` detects RUNNING tasks whose executor
   process no longer exists and requeues them for bounded retry
 - Tasks with live executors or foreign hosts are preserved
 - Recovery is deterministic, idempotent, and auditable
 
-### Consistency Validation
+### ✅ Consistency Validation
 
 `praxion circular validate` reconciles:
 - Circular context ↔ SQLite state (project ID, task counts)
@@ -86,7 +100,7 @@ A new process reconstructs full project context by:
 
 Reports all inconsistencies explicitly; never silently selects one source.
 
-## Model-driven Circular (v0.17+)
+## 🤖 Model-driven Circular
 
 `praxion discovery run|list|prioritize|decompose` and `praxion cycle run`
 connect the Model Router to the deterministic backbone: discovery items are
@@ -97,7 +111,7 @@ state, triggers discovery when the backlog is empty or stale (TTL), prioritizes,
 runs the normal conflict-aware execution cycle, and updates the circular
 context. Models propose; the store remains authoritative.
 
-## What remains outside the deterministic core
+## 🚫 What remains outside the deterministic core
 
 Remote/multi-host harness adapters and generative project decomposition beyond
 the structural PDP analysis are not implemented and are not claimed. Product

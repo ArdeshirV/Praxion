@@ -184,7 +184,13 @@ func (r *Router) Select(projectID string, req TaskRequirement) (Decision, string
 				dec.Candidates = append(dec.Candidates, c)
 				continue
 			}
-			c.Reasons = append(c.Reasons, "paid authorization valid")
+			if req.EstimateTokens > 0 && auth.UsedTokens+req.EstimateTokens > auth.MaxTokens {
+				c.RejectReason = fmt.Sprintf("estimated tokens %d exceed remaining authorized %d", req.EstimateTokens, auth.MaxTokens-auth.UsedTokens)
+				dec.Candidates = append(dec.Candidates, c)
+				continue
+			}
+			c.Reasons = append(c.Reasons, fmt.Sprintf("paid authorization valid (remaining cost $%.4f, remaining tokens %d)",
+				auth.MaxCostUSD-auth.UsedCostUSD, auth.MaxTokens-auth.UsedTokens))
 		}
 		// Stats: identity-scoped to the configured model revision when known,
 		// so observations from a silently changed model are not attributed to
@@ -218,8 +224,8 @@ func (r *Router) Select(projectID string, req TaskRequirement) (Decision, string
 		if len(chosen) == 0 {
 			c.Reasons = append(c.Reasons, "no endpoint performance samples; conservative prior")
 		} else {
-			c.Reasons = append(c.Reasons, fmt.Sprintf("%s confidence=%.2f samples=%d success_rate=%.2f quality=%.2f cost_samples=%d latency_samples=%d",
-				uses, c.Confidence, c.Stats.Samples, c.Stats.SuccessRateEstimate, c.Stats.AvgQuality, c.Stats.CostSamples, c.Stats.LatencySamples))
+			c.Reasons = append(c.Reasons, fmt.Sprintf("%s confidence=%.2f samples=%d success_rate=%.2f quality=%.2f cost_samples=%d latency_samples=%d recent_samples=%d recent_success_rate=%.2f degraded=%v",
+				uses, c.Confidence, c.Stats.Samples, c.Stats.SuccessRateEstimate, c.Stats.AvgQuality, c.Stats.CostSamples, c.Stats.LatencySamples, c.Stats.RecentSamples, c.Stats.RecentSuccessRate, c.Stats.Degraded))
 		}
 		c.Reasons = append(c.Reasons, fmt.Sprintf("expected_cost=%.6f billing=%s", c.ExpectedCost, c.Billing))
 		dec.Candidates = append(dec.Candidates, c)
@@ -273,9 +279,18 @@ func score(c Candidate, req TaskRequirement) float64 {
 	base := 0.5
 	if c.Stats.TaskSuccesses+c.Stats.TaskFailures > 0 {
 		// Evidence-weighted: blend observed success with neutral prior.
-		base = (c.Confidence*c.Stats.SuccessRateEstimate + (1-c.Confidence)*0.5)
+		// When recent observations exist, blend historical and recent rates so
+		// degradation or improvement is reflected rather than hidden.
+		rate := c.Stats.SuccessRateEstimate
+		if c.Stats.RecentSamples >= 3 {
+			rate = 0.6*c.Stats.SuccessRateEstimate + 0.4*c.Stats.RecentSuccessRate
+		}
+		base = c.Confidence*rate + (1-c.Confidence)*0.5
 	}
 	s := base
+	if c.Stats.Degraded {
+		s -= 0.15
+	}
 	if c.Stats.QualitySamples > 0 {
 		s += 0.25 * c.Confidence * (c.Stats.AvgQuality - 0.5)
 	}

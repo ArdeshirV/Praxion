@@ -1,26 +1,37 @@
 # Praxion
 
-**Praxion — Autonomous Project Engineering Framework**
+[![Go](https://img.shields.io/badge/Go-1.26%2B-00ADD8?logo=go&logoColor=white)](https://go.dev)
+[![Version](https://img.shields.io/badge/version-0.22.35-4c1)](VERSION)
+[![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
+[![Platform](https://img.shields.io/badge/platform-Linux%20✓%20|%20Windows%20⏳%20|%20macOS%20⏳-8A2BE2)](#build)
 
-Praxion is a deterministic, evidence-driven project engineering system. It turns a
-project objective into a structured, executable engineering process: projects,
-requirements, subprojects, dependency-aware task graphs, real execution, evidence
-records, recovery, and honest reporting.
+> **Praxion** — Autonomous Project Engineering Framework
+> Deterministic, evidence-driven project engineering: projects → requirements → tasks → execution → evidence → recovery → delivery.
 
-Governance and methodology are built in, not bolted on:
+## 🌟 Principles
 
-- **UREP** (Universal Reliability Governance): no claim is verified merely because
-  it was asserted. Every execution records evidence with an explicit level (E1–E6),
-  outcome (PASS/FAIL/NOT_RUN/NOT_APPLICABLE) and limitations.
-- **Circular** (continuous execution): `praxion continue` advances one execution
-  cycle and a deterministic, infrastructure-owned no-progress counter terminates
-  the lifecycle after repeated continuation without meaningful progress.
-- **PDP** (Project Decomposition & Parallelization): subprojects, dependency DAGs,
-  conflict detection, and parallel execution of independent work — a blocked task
-  never stops unrelated tasks.
+| Principle | Meaning |
+| --- | --- |
+| 🧾 **UREP** | Universal Reliability Governance — no claim is verified merely because it was asserted. Evidence records level (E1–E6), outcome, and limitations. |
+| 🔁 **Circular** | Continuous execution with an infrastructure-owned no-progress breaker. |
+| 🧩 **PDP** | Project Decomposition & Parallelization — dependency DAGs, conflict detection, safe parallelism. |
+| ⚖️ **Agent Failure ≠ Task Failure** | Executors are replaceable; the logical Task is preserved and recovered. |
+
+Praxion turns a project objective into a structured, executable engineering process:
+projects, requirements, subprojects, dependency-aware task graphs, real execution,
+evidence records, recovery, and honest reporting.
+
+### 🧭 Status legend
+
+| Marker | Meaning |
+| :---: | --- |
+| ✅ | Verified by tests or reproducible evidence |
+| 🟡 | Implemented / partially accepted |
+| ⏳ | Not tested in this environment |
+| 🚫 | Deferred / not implemented (not claimed) |
 
 
-## API-centric intelligent routing
+## 🔀 API-centric intelligent routing
 
 Praxion routes model tasks by **API endpoint**, not only by model name.
 Two endpoints exposing the same model keep independent performance profiles
@@ -62,9 +73,9 @@ Task creation accepts `--category`, `--capability`, `--max-cost`, and
 `expected_tokens`) for endpoint routing. Live provider verification remains
 NOT_TESTED without credentials; tests use local mock HTTP endpoints.
 
-## Status (v0.22.34) — what is actually implemented and verified
+## ✅ Status (v0.22.35) — what is actually implemented and verified
 
-Implemented and verified:
+### ✅ Implemented and verified
 
 - Project, requirement, subproject, and task management with deterministic,
   validated state transitions (DRAFT → READY → ASSIGNED → RUNNING →
@@ -248,14 +259,14 @@ Implemented and verified:
   `GET /projects/{id}/health`): tasks, evidence, problems, budget posture and
   acceptance readiness; open CRITICAL problems block acceptance.
 
-Not implemented (planned, not claimed):
+### 🚫 Not implemented (planned, not claimed)
 
 - Remote/agent harnesses, MCP client (Praxion as client), mutating MCP tools
   (the MCP server is read-only by design), generative project decomposition
   (PDP provides manual subprojects, dependency-aware parallel scheduling, and
   deterministic structural decomposition analysis), multi-host workers.
 
-## Quick start
+## 🚀 Quick start
 
 ```sh
 go build -o dist/praxion ./cmd/praxion   # requires Go 1.26+ (SQLite is embedded)
@@ -277,7 +288,7 @@ praxion doctor                  # storage + journal integrity
 Commands accept the task risk class via `--risk R0..R3`; R2/R3 tasks require
 `praxion task approve <id>` before they can run.
 
-## CLI reference
+## 🖥️ CLI reference
 
 ```
 praxion init [dir]                     create a workspace (.praxion/)
@@ -356,26 +367,33 @@ POST /executions                   GET  /evidence/{id}
 
 Exit codes: `0` success, `1` error, `2` no-progress termination or usage error.
 
-## Architecture
+## 🏛️ Architecture
 
 Modular monolith in Go (stdlib plus the embedded SQLite driver):
 
-```
-cmd/praxion/          CLI entry point
-internal/core/        domain types, SQLite-backed store, journal, checkpoints,
-                      governance: state machine, cycle detection, readiness,
-                      conflict detection, risk/approval policy
-internal/engine/      Circular core: planning, parallel dispatch, evidence,
-                      retries, recovery, no-progress lifecycle
-internal/harness/     local process harness adapter (verified capabilities only)
-internal/cli/         command surface
-internal/api/         local REST API over the same store and governance
-internal/decomposition/  PDP structural analysis: independence, order, groups
-internal/skills/      Agent Skills-compatible discovery and validation
-internal/models/      independent model router + OpenAI-compatible client
-internal/mcp/         MCP server over stdio (read-only inspection tools)
-internal/integration/ integration coordinator + acceptance manager
-skills/               bundled example skills (praxion-workflow)
+```text
+Praxion/
+├── cmd/praxion/            CLI entry point
+├── internal/
+│   ├── core/               domain types, SQLite store, journal, checkpoints, governance
+│   ├── engine/             Circular execution, scheduling, evidence, recovery
+│   ├── harness/            local process harness adapter
+│   ├── cli/                command surface
+│   ├── api/                local REST API over the same store and governance
+│   ├── apirouter/          API-centric endpoint routing, dual-scope experience, paid auth
+│   ├── models/             model router, prompt cache, OpenAI-compatible client
+│   ├── discovery/          model-driven discovery, backlog, worker profiles
+│   ├── decomposition/      PDP structural analysis (independence, order, groups)
+│   ├── circular/           continuity context, reconstruction, validation
+│   ├── integration/        subproject integration + project acceptance
+│   ├── mcp/                MCP stdio server (read-only inspection tools)
+│   ├── inspection/         workspace inspection and allow-listed verification
+│   ├── fixer/              bounded model-proposed file fixes
+│   └── skills/             Agent Skills discovery and provisioning
+├── docs/                   architecture, governance, operations
+├── circular/PLAN.md        canonical Circular engineering plan
+├── skills/                 bundled example skills (praxion-workflow)
+└── CHANGELOG.md · VERSION · LICENSE
 ```
 
 - **Storage**: single SQLite database; state is a JSON document versioned by
@@ -386,7 +404,7 @@ skills/               bundled example skills (praxion-workflow)
   but only the validated state machine, dependency graph, approval digests, and
   risk policy decide — and they decide in code, not in prose.
 
-## Verification
+## 🧪 Verification
 
 - `go test ./...` — unit and integration tests: state machine matrix, store
   roundtrip + journal integrity + doctor, cycle detection, readiness gating
@@ -401,7 +419,7 @@ skills/               bundled example skills (praxion-workflow)
   updates, consistent journal).
 - End-to-end CLI workflow verified on Linux/amd64 (see docs/operations/runbook.md).
 
-## Build
+## 📦 Build
 
 ```sh
 make build      # dist/praxion
@@ -414,13 +432,16 @@ Runtime dependency: none beyond the Go toolchain at build time — the SQLite
 driver is embedded (`modernc.org/sqlite`). Windows support compiles but is
 not verified on this machine.
 
-## Documentation
+## 📚 Documentation
 
 - `README.md.fa` — Persian edition of this README.
 - `docs/architecture/overview.md` — architecture and ADRs.
-- `docs/governance/urep.md`, `docs/governance/circular.md` — governance specs.
+- `docs/architecture/api-router.md` — API-centric router configuration, experience, authorization, selection, interfaces.
+- `docs/governance/urep.md` — evidence levels, classifications, acceptance states.
+- `docs/governance/circular.md` — continuous execution, continuity, model-driven cycle.
+- `docs/governance/pdp.md` — decomposition, parallel scheduling, recovery, worker lifecycle.
 - `docs/operations/runbook.md` — operations, recovery, known limitations.
 
-## License
+## ⚖️ License
 
 Apache License 2.0 — see `LICENSE`.

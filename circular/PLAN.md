@@ -1,4 +1,7 @@
-# Praxion — Circular Engineering Plan
+# 🗺️ Praxion — Circular Engineering Plan
+
+> Canonical human-readable plan. Runtime continuity lives in `.circular/context.json` (not committed).
+> Status: ✅ VERIFIED · 🟡 PARTIAL · ⏳ NOT_TESTED · 🚫 DEFERRED
 
 Canonical operational plan (reconciled with project documentation:
 `README.md`, `docs/governance/circular.md`, `docs/governance/urep.md`,
@@ -9,7 +12,7 @@ Baseline evidence: `go build ./...` PASS, `go vet ./...` PASS,
 `go test ./... -count=1` PASS (race run had one flaky harness test that passed
 3/3 on re-run; see P2-6).
 
-## Objectives
+## 🎯 Objectives
 
 | ID | Objective | Priority | Status | Acceptance / verification |
 |----|-----------|----------|--------|---------------------------|
@@ -61,12 +64,13 @@ Baseline evidence: `go build ./...` PASS, `go vet ./...` PASS,
 | MODEL-2A | Prompt-cache acceptance: present-vs-absent metric parsing, Anthropic token total/cost correctness, component-change invalidation, dynamic isolation | P1 | VERIFIED | `TestCacheFieldsZeroVsAbsent`, `TestPromptComponentChangeInvalidatesStableHash`, `TestChatParsesAnthropicCacheUsage` (E2); live cache hits NOT_TESTED |
 | SELF-1A | Self-management lifecycle exercised end-to-end (inspect → problem → requirement/task → Harness execution → VERIFIED evidence → crash interrupt/recover without repeat → circular update/validate) | P1 | VERIFIED | real CLI runs on registered `praxion`/`self2` projects; `doctor`, `circular validate` PASS (E1/E2) |
 | API-ROUTER-1 | API-centric intelligent router: independent endpoint identity, dual-scope config (project replaces system; invalid local hard error), dual-scope experience stores with isolation/no double counting, FREE/PAID authorization with limits, confidence-aware verified-performance selection, explainable decisions, bounded failover, CLI/REST observability | P1 | VERIFIED | `internal/apirouter` + engine tests (E2); live provider/runtime NOT_TESTED |
+| API-ROUTER-2 | Router data quality: recent-window degradation detection and scoring blend, paid token limit enforced at selection/dispatch, estimated vs actual cost in evidence | P1 | VERIFIED | `TestPaidTokenLimitEnforced`, `TestRecentDegradationDetectedAndPenalized`; full suite PASS |
 | DOC-1 | Docs synchronized with implementation (EN + FA README, CHANGELOG, governance, runbook) | P2 | VERIFIED | updated after review (R-14) |
 | PLAT-1 | Linux runtime acceptance | P1 | VERIFIED | full Go test suite on linux/amd64 |
 | PLAT-2 | Windows/macOS runtime acceptance | P3 | NOT_TESTED | cross-compile only (`make dist`) — environment unavailable |
 | REMOTE-1 | Remote/multi-host workers with secure transport | P3 | DEFERRED | explicitly not implemented and not claimed in README/capabilities |
 
-## Outstanding problems discovered in this review cycle
+## 🐞 Outstanding problems
 
 Status legend: NOT_STARTED / IN_PROGRESS / IMPLEMENTED / VERIFIED.
 
@@ -87,15 +91,15 @@ Status legend: NOT_STARTED / IN_PROGRESS / IMPLEMENTED / VERIFIED.
 - R-15 (P2) FIXED+VERIFIED: invalid proposals dropped; test added.
 - R-16 (P3) RESOLVED: `./circular/PLAN.md` created.
 
-## Recorded non-blocking observations
+## 👀 Recorded non-blocking observations
 
 - `internal/harness TestLocalKillsProcessGroup` is timing-sensitive under `-race`; passed 3/3 without race. Not a product defect.
 - Windows/macOS runtime not verified (`NOT_TESTED`); cross-compile only.
 - Live providers not exercised in this cycle (no credentials assumed); model HTTP paths verified via httptest fakes.
 
-## Final state
+## 🏁 Final state
 
-- Version: 0.22.34
+- Version: 0.22.35
 - Git: milestone commits on main `1f94ed3`, `9740fa9`; no push performed
 - Build: `go build ./...` PASS; `go vet ./...` PASS
 - Tests: `go test ./... -count=1` PASS; `-race` PASS

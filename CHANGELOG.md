@@ -1,4 +1,22 @@
-# Changelog
+# 📜 Changelog
+
+## 0.22.35 — 2026-12-22
+
+### Added — router data quality
+- Recent-window performance tracking (`recent_samples`, `recent_successes`,
+  `recent_failures`, `recent_success_rate`, `degraded`): recent outcomes are
+  evaluated separately from historical averages, blended into scoring, and a
+  flagged degradation gets a bounded score penalty so old high scores cannot
+  permanently hide recent quality loss.
+- Paid authorization token limit is enforced at selection and immediately
+  before dispatch (`estimated tokens exceed remaining authorized`), not only
+  at accounting time; rejection reasons include remaining cost and tokens.
+- Model evidence records both `cost_usd` (actual) and `estimated_cost_usd`.
+- Tests: `TestPaidTokenLimitEnforced`,
+  `TestRecentDegradationDetectedAndPenalized`.
+- Documentation modernized: status badges, status legend, Unicode markers,
+  modern `text` tree, tables, contents lists; added `docs/architecture/api-router.md`
+  and `docs/governance/pdp.md`.
 
 ## 0.22.34 — 2026-12-22
 

@@ -226,3 +226,67 @@ func TestModelIdentityChangeDoesNotPolluteHistory(t *testing.T) {
 		t.Fatalf("stats must be scoped to current model version v2 only: %+v", st)
 	}
 }
+
+func TestPaidTokenLimitEnforced(t *testing.T) {
+	dir := t.TempDir()
+	exp := &Experience{Path: filepath.Join(dir, "exp.db")}
+	cfg, err := parseConfig([]byte(twoEndpoints))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := New(cfg, "project", exp, exp, exp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := exp.AuthorizePaid(PaidAuthorization{ProjectID: "p", TaskID: "t1", EndpointID: "ep-paid", MaxCostUSD: 2, MaxTokens: 1500}); err != nil {
+		t.Fatal(err)
+	}
+	// Fits: 1000 estimated tokens < 1500
+	dec, sel, _ := r.Select("p", TaskRequirement{TaskID: "t1", Capabilities: []string{"code"}, EstimateTokens: 1000, Exclude: []string{"ep-free"}})
+	if !dec.Routed || sel != "ep-paid" {
+		t.Fatalf("authorized paid endpoint within token limit must be selectable: %+v", dec)
+	}
+	// Exceeds token limit: 2000 > 1500
+	dec, _, _ = r.Select("p", TaskRequirement{TaskID: "t1", Capabilities: []string{"code"}, EstimateTokens: 2000, Exclude: []string{"ep-free"}})
+	if dec.Routed {
+		t.Fatal("paid endpoint must not be selected when estimated tokens exceed authorization")
+	}
+}
+
+func TestRecentDegradationDetectedAndPenalized(t *testing.T) {
+	exp := &Experience{Path: filepath.Join(t.TempDir(), "exp.db")}
+	base := time.Now().UTC().Add(-time.Hour)
+	ok, bad := true, false
+	// Historically strong: 10 successes, then recent 3 failures.
+	for i := 0; i < 10; i++ {
+		_, _ = exp.Record(Observation{Scope: "project", ProjectID: "p", ExecutionID: "old" + string(rune('a'+i)), EndpointID: "ep", TaskSuccess: &ok, ObservedAt: base.Add(time.Duration(i) * time.Minute)})
+	}
+	for i := 0; i < 6; i++ {
+		_, _ = exp.Record(Observation{Scope: "project", ProjectID: "p", ExecutionID: "new" + string(rune('a'+i)), EndpointID: "ep", TaskSuccess: &bad, ObservedAt: base.Add(time.Duration(20+i) * time.Minute)})
+	}
+	obs, _ := exp.List("project", "ep", "", "")
+	st := Aggregate(obs)
+	// Recent window holds the latest 10 outcomes: 4 successes, 6 failures.
+	if !st.Degraded || st.RecentSamples != 10 || st.RecentFailures != 6 {
+		t.Fatalf("recent degradation not detected: %+v", st)
+	}
+	// Stable healthy endpoint gets higher score.
+	okExp := &Experience{Path: filepath.Join(t.TempDir(), "ok.db")}
+	for i := 0; i < 13; i++ {
+		_, _ = okExp.Record(Observation{Scope: "project", ProjectID: "p", ExecutionID: "h" + string(rune('a'+i)), EndpointID: "ep-ok", TaskSuccess: &ok, ObservedAt: base.Add(time.Duration(i) * time.Minute)})
+	}
+	// Compare scores directly through Aggregate.
+	okObs, _ := okExp.List("project", "ep-ok", "", "")
+	stableStats := Aggregate(okObs)
+	if st.LastObservedAt == nil {
+		t.Fatal("last observed timestamp missing")
+	}
+	for _, o := range obs {
+		if o.ObservedAt.After(*st.LastObservedAt) {
+			t.Fatal("last observed timestamp must be the latest observation")
+		}
+	}
+	if score(Candidate{Stats: st}, TaskRequirement{}) >= score(Candidate{Stats: stableStats}, TaskRequirement{}) {
+		t.Fatalf("degraded endpoint must score lower: degraded=%v stable=%v", st, stableStats)
+	}
+}

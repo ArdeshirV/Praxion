@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -268,6 +269,11 @@ type Stats struct {
 	SuccessRateEstimate float64    `json:"success_rate_estimate"`
 	Confidence          float64    `json:"confidence"`
 	WilsonLowerBound    float64    `json:"wilson_lower_bound"`
+	RecentSamples       int        `json:"recent_samples"`
+	RecentSuccesses     int        `json:"recent_successes"`
+	RecentFailures      int        `json:"recent_failures"`
+	RecentSuccessRate   float64    `json:"recent_success_rate"`
+	Degraded            bool       `json:"degraded"`
 }
 
 // Aggregate computes stats for one endpoint (optionally one category and
@@ -323,6 +329,41 @@ func Aggregate(obs []Observation) Stats {
 	}
 	// Confidence grows with sample count; 0 at 0 samples, approaching 1.
 	st.Confidence = float64(known) / float64(known+5)
+
+	// Recent window: the latest outcomes among observations that carry a
+	// task outcome, ordered by observation time. Old high scores must not
+	// permanently mask recent degradation.
+	sorted := append([]Observation(nil), obs...)
+	sort.SliceStable(sorted, func(i, j int) bool {
+		if !sorted[i].ObservedAt.Equal(sorted[j].ObservedAt) {
+			return sorted[i].ObservedAt.Before(sorted[j].ObservedAt)
+		}
+		return sorted[i].ID < sorted[j].ID
+	})
+	var recent []bool
+	for _, o := range sorted {
+		if o.TaskSuccess != nil {
+			recent = append(recent, *o.TaskSuccess)
+		}
+	}
+	const recentWindow = 10
+	if len(recent) > recentWindow {
+		recent = recent[len(recent)-recentWindow:]
+	}
+	st.RecentSamples = len(recent)
+	for _, ok := range recent {
+		if ok {
+			st.RecentSuccesses++
+		} else {
+			st.RecentFailures++
+		}
+	}
+	if st.RecentSamples > 0 {
+		st.RecentSuccessRate = float64(st.RecentSuccesses) / float64(st.RecentSamples)
+	}
+	if st.RecentSamples >= 3 && st.SuccessRateEstimate-st.RecentSuccessRate >= 0.2 {
+		st.Degraded = true
+	}
 	return st
 }
 
