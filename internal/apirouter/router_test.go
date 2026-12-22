@@ -490,6 +490,9 @@ func TestInterruptedReservationReconcilesConservative(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := exp.MarkReservationDispatched(r.ID); err != nil {
+		t.Fatal(err)
+	}
 	ids, err := exp.ReconcileInterruptedReservations("p", map[string]bool{"dead-exec": true})
 	if err != nil || len(ids) != 1 || ids[0] != r.ID {
 		t.Fatalf("interrupted reservation not reconciled: %v err=%v", ids, err)
@@ -608,4 +611,27 @@ func TestListAuthorizationsDeterministic(t *testing.T) {
 	if none, err := exp.ListAuthorizations("p", "missing"); err != nil || len(none) != 0 {
 		t.Fatalf("unexpected: %+v err=%v", none, err)
 	}
+}
+
+func TestInterruptedNotDispatchedReservationReleasesEstimate(t *testing.T) {
+	exp := &Experience{Path: filepath.Join(t.TempDir(), "exp.db")}
+	if _, err := exp.AuthorizePaid(PaidAuthorization{ProjectID: "p", TaskID: "t", EndpointID: "ep", MaxCostUSD: 1, MaxTokens: 1000}); err != nil {
+		t.Fatal(err)
+	}
+	r, err := exp.ReserveAttempt("p", "t", "dead-no-dispatch", "ep", 0, 100, 100, 0.4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := exp.ReconcileInterruptedReservations("p", map[string]bool{"dead-no-dispatch": true}); err != nil {
+		t.Fatal(err)
+	}
+	list, _ := exp.ListReservations("p", "t")
+	if list[0].State != ResReconciled {
+		t.Fatalf("never-dispatched reservation must be released, state=%s", list[0].State)
+	}
+	auth, _ := exp.GetAuthorization("p", "t", "ep")
+	if auth.EstimatedCostUSD > 1e-9 || auth.EstimatedTokens != 0 {
+		t.Fatalf("estimate not released for never-dispatched reservation: %+v", auth)
+	}
+	_ = r
 }

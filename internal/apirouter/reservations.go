@@ -362,11 +362,53 @@ func (e Experience) ReconcileInterruptedReservations(projectID string, execution
 		}
 	}
 	rows.Close()
-	now := time.Now().UTC().Format(time.RFC3339Nano)
+	// NOT_DISPATCHED is authoritative proof the request never left the
+	// process (the dispatch marker is persisted before the HTTP call): its
+	// estimate is released. DISPATCHED is ambiguous: keep the conservative
+	// estimate consumed as OUTCOME_UNKNOWN.
+	type row struct {
+		id, state      string
+		reservedCost   float64
+		reservedTokens int
+	}
+	var rows2 []row
 	for _, id := range ids {
-		if _, err := db.Exec(`UPDATE reservations SET state=?, reconciled_at=?, note=? WHERE id=? AND state IN (?,?)`,
-			ResOutcomeUnknown, now, "executor died with outstanding reservation; conservative estimate retained",
-			id, ResNotDispatched, ResDispatched); err != nil {
+		var st string
+		var rc float64
+		var rt int
+		if err := db.QueryRow(`SELECT state,reserved_cost_usd,reserved_tokens FROM reservations WHERE id=?`, id).
+			Scan(&st, &rc, &rt); err != nil {
+			return ids, err
+		}
+		rows2 = append(rows2, row{id, st, rc, rt})
+	}
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	for _, r := range rows2 {
+		if r.state == ResNotDispatched {
+			tx, err := db.Begin()
+			if err != nil {
+				return ids, err
+			}
+			if _, err := tx.Exec(`UPDATE reservations SET state=?, reconciled_at=?, note=? WHERE id=? AND state=?`,
+				ResReconciled, now, "executor died before dispatch marker; request never sent, estimate released",
+				r.id, ResNotDispatched); err != nil {
+				tx.Rollback()
+				return ids, err
+			}
+			if _, err := tx.Exec(`UPDATE authorizations SET estimated_cost_usd=MAX(0, estimated_cost_usd-?), estimated_tokens=MAX(0, estimated_tokens-?)
+				WHERE project_id=? AND task_id=(SELECT task_id FROM reservations WHERE id=?) AND endpoint_id=(SELECT endpoint_id FROM reservations WHERE id=?)`,
+				r.reservedCost, r.reservedTokens, projectID, r.id, r.id); err != nil {
+				tx.Rollback()
+				return ids, err
+			}
+			if err := tx.Commit(); err != nil {
+				return ids, err
+			}
+			continue
+		}
+		if _, err := db.Exec(`UPDATE reservations SET state=?, reconciled_at=?, note=? WHERE id=? AND state=?`,
+			ResOutcomeUnknown, now, "executor died with dispatched reservation; conservative estimate retained",
+			r.id, ResDispatched); err != nil {
 			return ids, err
 		}
 	}

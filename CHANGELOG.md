@@ -1,5 +1,19 @@
 # 📜 Changelog
 
+## 0.22.51 — 2026-12-22
+
+### Fixed — interrupted reservation reconciliation distinguishes never-dispatched
+- `ReconcileInterruptedReservations` now releases the estimate for
+  `NOT_DISPATCHED` reservations (dispatch marker is persisted before the call,
+  so a missing marker is authoritative proof the request was never sent) and
+  keeps the estimate consumed as `OUTCOME_UNKNOWN` only for `DISPATCHED`
+  reservations.
+- Reservations in `MarkReservationDispatched` failure paths stay
+  `NOT_DISPATCHED` and are released on recovery.
+- Tests: `TestInterruptedNotDispatchedReservationReleasesEstimate`;
+  dispatched-case reconciliation test updated to mark dispatch first.
+
+
 ## 0.22.50 — 2026-12-22
 
 ### Fixed — budget checks include in-flight reservations

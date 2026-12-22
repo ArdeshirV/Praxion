@@ -84,8 +84,10 @@ Unauthorized paid endpoints are never selected as fallback.
 - `FinalizeReservation` is idempotent: terminal reservations are never
   re-accounted, so retries, failovers and recovery cannot double-charge or
   bypass limits.
-- `praxion recover` reconciles dead-execution reservations to `OUTCOME_UNKNOWN`
-  without releasing obligations. Audit: `praxion api reservations [--task T]`,
+- `praxion recover` reconciles dead-execution reservations: `NOT_DISPATCHED`
+  (dispatch marker is persisted before the call) releases its estimate;
+  `DISPATCHED` becomes `OUTCOME_UNKNOWN` and keeps the conservative estimate
+  consumed. Audit: `praxion api reservations [--task T]`,
   `GET /api/reservations`, `praxion api authorizations [--task T]`,
   `GET /api/authorizations`.
 - Authorization changes are appended to `authorization_events`; reported usage
