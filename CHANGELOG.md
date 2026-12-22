@@ -1,5 +1,17 @@
 # 📜 Changelog
 
+## 0.22.56 — 2026-12-22
+
+### Fixed — observation ID collision and overrun precedence
+- Observation IDs are now random rather than timestamp-derived: concurrent
+  observations for the same endpoint/scope could previously collide on the
+  primary key and be silently ignored by `INSERT OR IGNORE`; execution-level
+  duplicate protection remains enforced by `UNIQUE(scope, execution_id,
+  endpoint_id)`. Test `TestConcurrentObservationsSameEndpointNotDropped`.
+- `ReserveAttempt` reports an authorization overrun with the dedicated
+  "re-authorization required" error before generic exhaustion.
+
+
 ## 0.22.55 — 2026-12-22
 
 ### Fixed — per-task retry budget honored

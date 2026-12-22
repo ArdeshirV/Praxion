@@ -635,3 +635,28 @@ func TestInterruptedNotDispatchedReservationReleasesEstimate(t *testing.T) {
 	}
 	_ = r
 }
+
+func TestConcurrentObservationsSameEndpointNotDropped(t *testing.T) {
+	exp := &Experience{Path: filepath.Join(t.TempDir(), "exp.db")}
+	at := time.Now().UTC()
+	var wg sync.WaitGroup
+	for i := 0; i < 20; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			// Same ObservedAt, different execution ids, no explicit ID.
+			if _, err := exp.Record(Observation{Scope: "project", ProjectID: "p",
+				ExecutionID: "e" + string(rune('a'+i)), EndpointID: "ep", ObservedAt: at}); err != nil {
+				t.Errorf("record: %v", err)
+			}
+		}(i)
+	}
+	wg.Wait()
+	obs, err := exp.List("project", "ep", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(obs) != 20 {
+		t.Fatalf("concurrent observations dropped: got %d want 20", len(obs))
+	}
+}

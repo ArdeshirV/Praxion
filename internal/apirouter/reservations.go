@@ -132,6 +132,12 @@ func (e Experience) ReserveAttempt(projectID, taskID, executionID, endpointID st
 		}
 		return Reservation{}, err
 	}
+	// Prevent overrun: when a prior call reported more than authorized,
+	// reservations are refused until an operator re-authorizes with an
+	// explicit new ceiling.
+	if usedCost > maxCost+1e-9 || usedTokens > maxTokens {
+		return Reservation{}, fmt.Errorf("paid endpoint %s authorization overrun: reported usage exceeds authorized limits; re-authorization required", endpointID)
+	}
 	remainingCost := maxCost - usedCost - estCostStored
 	remainingTokens := maxTokens - usedTokens - estTokensStored
 	if remainingCost <= 0 || remainingTokens <= 0 {
@@ -142,12 +148,6 @@ func (e Experience) ReserveAttempt(projectID, taskID, executionID, endpointID st
 	}
 	if totalTokens > remainingTokens {
 		return Reservation{}, fmt.Errorf("estimated tokens %d exceed remaining authorized %d", totalTokens, remainingTokens)
-	}
-	// Prevent concurrent overrun: when the prior call reported more than
-	// authorized, reservations are refused until an operator re-authorizes
-	// (an explicit new ceiling).
-	if usedCost > maxCost+1e-9 || usedTokens > maxTokens {
-		return Reservation{}, fmt.Errorf("paid endpoint %s authorization overrun: reported usage exceeds authorized limits; re-authorization required", endpointID)
 	}
 	now := time.Now().UTC()
 	r := Reservation{

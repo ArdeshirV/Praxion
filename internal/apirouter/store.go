@@ -172,7 +172,10 @@ func (e Experience) Record(o Observation) (bool, error) {
 		o.ObservedAt = time.Now().UTC()
 	}
 	if o.ID == "" {
-		o.ID = fmt.Sprintf("obs_%d_%s_%s", o.ObservedAt.UnixNano(), o.Scope, o.EndpointID)
+		// Random ID: concurrent observations for the same endpoint can share a
+		// timestamp; a time-derived ID would make INSERT OR IGNORE silently
+		// drop one of them.
+		o.ID = newID("obs")
 	}
 	db, err := e.open()
 	if err != nil {
