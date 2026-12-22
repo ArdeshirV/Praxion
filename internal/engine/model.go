@@ -16,7 +16,13 @@ import (
 // runModelTask executes a mode=model task through the independent Model Router.
 // Model output is E5 evidence (report from another system), never a verified
 // claim: completion is VERIFIED only if a verify command independently passes.
-func (e Engine) runModelTask(ctx context.Context, t core.Task, projectID string) (core.Evidence, error) {
+func (e Engine) runModelTask(ctx context.Context, t core.Task, projectID, execID string) (core.Evidence, error) {
+	if e.APIRouterErr != nil {
+		return core.Evidence{}, e.APIRouterErr
+	}
+	if e.APIRouter != nil && len(e.APIRouter.Cfg.Endpoints) > 0 {
+		return e.runModelTaskViaAPIRouter(ctx, t, projectID, execID)
+	}
 	if e.Router == nil {
 		return core.Evidence{}, fmt.Errorf("model router not configured (provide .praxion/models.json)")
 	}

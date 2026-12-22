@@ -19,6 +19,7 @@ import (
 	"net/http"
 
 	"praxion/internal/api"
+	"praxion/internal/apirouter"
 	"praxion/internal/circular"
 	"praxion/internal/core"
 	"praxion/internal/decomposition"
@@ -111,7 +112,34 @@ func (a *App) newEngine() engine.Engine {
 	if r, err := a.modelRouter(); err == nil {
 		eng.Router = r
 	}
+	ar, scope, aerr := a.apiRouter()
+	if aerr != nil {
+		eng.APIRouterErr = aerr
+	} else if ar != nil && len(ar.Cfg.Endpoints) > 0 {
+		_ = scope
+		eng.APIRouter = ar
+	}
 	return eng
+}
+
+// apiRouter resolves dual-scope API configuration and experience stores. An
+// invalid project-local apis.json is a hard error (never a silent fallback).
+func (a *App) apiRouter() (*apirouter.Router, apirouter.Resolved, error) {
+	res, err := apirouter.ResolveConfig(a.root)
+	if err != nil {
+		return nil, apirouter.Resolved{}, err
+	}
+	if res.Scope == "none" {
+		return nil, res, nil
+	}
+	sysPath, _ := apirouter.SystemExperiencePath()
+	projExp := &apirouter.Experience{Path: apirouter.ProjectExperiencePath(a.root)}
+	sysExp := &apirouter.Experience{Path: sysPath}
+	r, err := apirouter.New(res.Config, res.Scope, projExp, sysExp, projExp)
+	if err != nil {
+		return nil, res, err
+	}
+	return r, res, nil
 }
 
 func (a *App) ResetNoProgress(p core.Project) {
@@ -214,6 +242,8 @@ func Run(args []string) int {
 		return app.cmdSkill(rest)
 	case "model":
 		return app.cmdModel(rest)
+	case "api":
+		return app.cmdAPI(rest)
 	case "mcp":
 		return app.cmdMCP(rest)
 	case "harness":
@@ -262,6 +292,7 @@ Usage:
   praxion config validate
   praxion skill list|inspect
   praxion model list|inspect|route
+  praxion api config inspect|validate | endpoints | experience | route | authorize paid | decisions
   praxion mcp serve
   praxion harness list|inspect|test
   praxion circular context|reconstruct|validate|update
@@ -910,6 +941,10 @@ func (a *App) cmdTask(args []string) int {
 		modelName := fs.String("model", "", "model name for model tasks")
 		outputPath := fs.String("output", "", "output file inside task workspace for model tasks")
 		skillNames := fs.String("skill", "", "comma-separated skill names to provision into a model task")
+		category := fs.String("category", "", "task category for endpoint routing (e.g. debugging, code_generation)")
+		capability := fs.String("capability", "", "comma-separated required endpoint capabilities")
+		maxCost := fs.Float64("max-cost", 0, "maximum expected model cost USD for api routing")
+		expectedTokens := fs.Int("expected-tokens", 0, "estimated total tokens for api routing")
 		verify := fs.String("verify", "", "independent verification command")
 		dep := fs.String("dep", "", "comma-separated task ids this depends on")
 		priority := fs.Int("priority", 2, "0..3, lower runs first")
@@ -938,12 +973,20 @@ func (a *App) cmdTask(args []string) int {
 		if !engine.ValidTaskMode(*mode) {
 			exitErr(fmt.Errorf("invalid --mode %q (expected process, model or autofix)", *mode))
 		}
+		if *maxCost < 0 {
+			exitErr(errors.New("--max-cost must be >= 0"))
+		}
+		if *expectedTokens < 0 {
+			exitErr(errors.New("--expected-tokens must be >= 0"))
+		}
 		var taskID string
 		err = a.store.Update("TaskCreated", func(st *core.State) error {
 			t := core.Task{
 				ID: core.ID("task"), ProjectID: p.ID, SubprojectID: *subp, Title: *title,
 				State: "DRAFT", Risk: riskClass, Priority: *priority, TimeoutSeconds: *timeout,
 				Mode: *mode, Prompt: *prompt, Model: *modelName, OutputPath: *outputPath,
+				Category: strings.ToLower(strings.TrimSpace(*category)), Capabilities: splitCSV(*capability),
+				MaxCostUSD: *maxCost, ExpectedTokens: *expectedTokens,
 				SkillNames: splitCSV(*skillNames),
 				Command:    parseArgv(*command), Verify: parseArgv(*verify),
 				Dependencies: splitCSV(*dep), Resources: splitCSV(*resource),

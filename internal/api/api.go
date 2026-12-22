@@ -22,6 +22,7 @@ import (
 	"sync"
 	"time"
 
+	"praxion/internal/apirouter"
 	"praxion/internal/circular"
 	"praxion/internal/core"
 	"praxion/internal/decomposition"
@@ -37,10 +38,12 @@ type runningTask struct {
 }
 
 type Server struct {
-	Store  core.Store
-	Cfg    engine.Config
-	Root   string // workspace root, for resolving relative task workspaces
-	Router *models.Router
+	Store        core.Store
+	Cfg          engine.Config
+	Root         string // workspace root, for resolving relative task workspaces
+	Router       *models.Router
+	APIRouter    *apirouter.Router
+	APIRouterErr error
 
 	token   string     // optional bearer token; empty = local unauthenticated
 	mu      sync.Mutex // serializes execution cycles per server instance
@@ -75,6 +78,7 @@ func (s *Server) taskContext(ctx context.Context, taskID string) (context.Contex
 func (s *Server) engine() engine.Engine {
 	return engine.Engine{
 		Store: s.Store, Cfg: s.Cfg, Router: s.Router, TaskContext: s.taskContext,
+		APIRouter: s.APIRouter, APIRouterErr: s.APIRouterErr,
 		SkillRoots: []string{
 			filepath.Join(s.Root, "skills"),
 			filepath.Join(s.Root, ".praxion", "skills"),
@@ -95,6 +99,19 @@ func New(store core.Store, cfg engine.Config, root string) *Server {
 				s.Router = r
 			}
 		}
+	}
+
+	if res, rerr := apirouter.ResolveConfig(root); rerr == nil && res.Scope != "none" {
+		sysPath, _ := apirouter.SystemExperiencePath()
+		projExp := &apirouter.Experience{Path: apirouter.ProjectExperiencePath(root)}
+		sysExp := &apirouter.Experience{Path: sysPath}
+		if ar, aerr := apirouter.New(res.Config, res.Scope, projExp, sysExp, projExp); aerr == nil {
+			s.APIRouter = ar
+		} else {
+			s.APIRouterErr = aerr
+		}
+	} else if rerr != nil {
+		s.APIRouterErr = rerr
 	}
 
 	m := http.NewServeMux()
@@ -191,6 +208,13 @@ func New(store core.Store, cfg engine.Config, root string) *Server {
 	m.HandleFunc("PUT /problems/{id}", s.updateProblem)
 	m.HandleFunc("POST /problems/{id}/status", s.problemStatus)
 	m.HandleFunc("POST /problems/{id}/promote", s.promoteProblem)
+
+	// API-centric router observability
+	m.HandleFunc("GET /api/config", s.apiConfig)
+	m.HandleFunc("GET /api/endpoints", s.apiEndpoints)
+	m.HandleFunc("GET /api/experience", s.apiExperience)
+	m.HandleFunc("POST /api/route", s.apiRoute)
+	m.HandleFunc("POST /api/authorize", s.apiAuthorize)
 
 	s.mux = m
 	return s
@@ -2236,4 +2260,169 @@ func (s *Server) projectRecover(w http.ResponseWriter, r *http.Request) {
 		"requeued":   requeued,
 		"preserved":  preserved,
 	})
+}
+
+func (s *Server) apiConfig(w http.ResponseWriter, r *http.Request) {
+	res, err := apirouter.ResolveConfig(s.Root)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) apiEndpoints(w http.ResponseWriter, r *http.Request) {
+	if s.APIRouter != nil && s.APIRouterErr == nil {
+		writeJSON(w, http.StatusOK, s.APIRouter.Cfg.Endpoints)
+		return
+	}
+	res, err := apirouter.ResolveConfig(s.Root)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res.Config.Endpoints)
+}
+
+func (s *Server) apiExperience(w http.ResponseWriter, r *http.Request) {
+	scope := strings.ToLower(r.URL.Query().Get("scope"))
+	endpoint := r.URL.Query().Get("endpoint")
+	category := r.URL.Query().Get("category")
+	if s.APIRouter == nil {
+		writeErr(w, http.StatusBadRequest, errors.New("api router not configured"))
+		return
+	}
+	type resp struct {
+		Scope string            `json:"scope"`
+		Stats []apirouter.Stats `json:"stats"`
+	}
+	out := map[string]any{}
+	build := func(exp *apirouter.Experience, name string) (resp, error) {
+		if exp == nil || exp.Path == "" {
+			return resp{Scope: name}, nil
+		}
+		obs, lerr := exp.List(name, endpoint, category, "")
+		if lerr != nil {
+			return resp{}, lerr
+		}
+		by := map[string][]apirouter.Observation{}
+		for _, o := range obs {
+			by[o.EndpointID] = append(by[o.EndpointID], o)
+		}
+		ids := make([]string, 0, len(by))
+		for id := range by {
+			ids = append(ids, id)
+		}
+		sort.Strings(ids)
+		var stats []apirouter.Stats
+		for _, id := range ids {
+			st := apirouter.Aggregate(by[id])
+			st.EndpointID = id
+			stats = append(stats, st)
+		}
+		return resp{Scope: name, Stats: stats}, nil
+	}
+	if scope == "" || scope == "project" {
+		pe, err := build(s.APIRouter.ProjectExp, "project")
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err)
+			return
+		}
+		out["project"] = pe
+	}
+	if scope == "" || scope == "system" {
+		se, err := build(s.APIRouter.SystemExp, "system")
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err)
+			return
+		}
+		out["system"] = se
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) apiRoute(w http.ResponseWriter, r *http.Request) {
+	if s.APIRouter == nil {
+		writeErr(w, http.StatusBadRequest, errors.New("api router not configured"))
+		return
+	}
+	var req struct {
+		ProjectID      string   `json:"project_id"`
+		TaskID         string   `json:"task_id"`
+		Capabilities   []string `json:"capabilities"`
+		Category       string   `json:"category"`
+		MinContext     int      `json:"min_context"`
+		MaxCostUSD     float64  `json:"max_cost_usd"`
+		EstimateTokens int      `json:"estimate_tokens"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	if req.ProjectID == "" && req.TaskID != "" {
+		st, _, err := s.Store.Load()
+		if err == nil {
+			if t, ok := st.Tasks[req.TaskID]; ok {
+				req.ProjectID = t.ProjectID
+			}
+		}
+	}
+	if req.ProjectID != "" {
+		if _, err := s.findProject(req.ProjectID); err != nil {
+			writeErr(w, http.StatusNotFound, err)
+			return
+		}
+	}
+	dec, _, err := s.APIRouter.Select(req.ProjectID, apirouter.TaskRequirement{
+		TaskID: req.TaskID, Capabilities: req.Capabilities, Category: req.Category,
+		MinContext: req.MinContext, MaxCostUSD: req.MaxCostUSD, EstimateTokens: req.EstimateTokens,
+	})
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, dec)
+}
+
+func (s *Server) apiAuthorize(w http.ResponseWriter, r *http.Request) {
+	if s.APIRouter == nil {
+		writeErr(w, http.StatusBadRequest, errors.New("api router not configured"))
+		return
+	}
+	var req struct {
+		ProjectID  string  `json:"project_id"`
+		TaskID     string  `json:"task_id"`
+		EndpointID string  `json:"endpoint_id"`
+		MaxCostUSD float64 `json:"max_cost_usd"`
+		MaxTokens  int     `json:"max_tokens"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	if req.ProjectID == "" || req.TaskID == "" || req.EndpointID == "" || req.MaxCostUSD <= 0 || req.MaxTokens <= 0 {
+		writeErr(w, http.StatusBadRequest, errors.New("project_id, task_id, endpoint_id, max_cost_usd and max_tokens are required"))
+		return
+	}
+	st, _, err := s.Store.Load()
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	t, ok := st.Tasks[req.TaskID]
+	if !ok || t.ProjectID != req.ProjectID {
+		writeErr(w, http.StatusBadRequest, errors.New("task not found in project"))
+		return
+	}
+	if _, ok := s.APIRouter.Cfg.EndpointByID(req.EndpointID); !ok {
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("endpoint %q not configured", req.EndpointID))
+		return
+	}
+	auth, err := s.APIRouter.PaidAuth.AuthorizePaid(apirouter.PaidAuthorization{
+		ProjectID: req.ProjectID, TaskID: req.TaskID, EndpointID: req.EndpointID,
+		MaxCostUSD: req.MaxCostUSD, MaxTokens: req.MaxTokens,
+	})
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, auth)
 }

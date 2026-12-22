@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.22.34 — 2026-12-22
+
+### Added — API-centric intelligent router
+- New `internal/apirouter` package: independent endpoint identity (provider,
+  endpoint, model, optional model version), dual-scope config resolution with
+  hard error on invalid project config, dual-scope SQLite experience stores
+  (project + system) with per-execution duplicate protection, paid endpoint
+  authorization with cost/token limits, deterministic explainable selection
+  with confidence-aware scoring, and OpenAI-compatible per-endpoint calls.
+- Engine `runModelTask` uses the API router when an active endpoint config
+  exists: selects an eligible endpoint, respects free/paid authorization and
+  project budget, records HTTP/latency/token/cost observations in both scopes,
+  attaches verified task outcomes, and fails over across eligible endpoints
+  on retryable failures without duplicating work.
+- Task model gains `category`, `capabilities`, `max_cost_usd`,
+  `expected_tokens`; CLI task create accepts `--category`, `--capability`,
+  `--max-cost`, `--expected-tokens`.
+- CLI: `praxion api config inspect|validate`, `api endpoints`,
+  `api experience [--compare]`, `api route`, `api authorize paid`,
+  `api decisions`. REST: `/api/config`, `/api/endpoints`, `/api/experience`,
+  `/api/route`, `/api/authorize`.
+- Tests: config resolution/override/invalid fallback, same-model endpoint
+  isolation, dual-scope isolation and merge, free/paid authorization and
+  exhaustion, verified-performance preference, conservative small samples,
+  measured-zero vs missing metrics, model-version attribution, failover,
+  verified outcome feedback.
+- Observed `response_model` mismatches are recorded as a distinct endpoint
+  model revision (`unknown` when not reported), and routing stats filter to
+  the configured model revision so a silent model change does not pollute
+  historical attribution. Negative costs/limits rejected in config validation.
+
 ## 0.22.33 — 2026-12-22
 
 ### Fixed — MODEL-2 / SELF-1 acceptance cycle

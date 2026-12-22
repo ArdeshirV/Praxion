@@ -19,7 +19,50 @@ Governance and methodology are built in, not bolted on:
   conflict detection, and parallel execution of independent work — a blocked task
   never stops unrelated tasks.
 
-## Status (v0.22.33) — what is actually implemented and verified
+
+## API-centric intelligent routing
+
+Praxion routes model tasks by **API endpoint**, not only by model name.
+Two endpoints exposing the same model keep independent performance profiles
+(availability, latency, tokens, cost, task success, verified quality).
+
+Configuration is dual-scope and resolved deterministically:
+
+- Project-local `.praxion/apis.json` (if valid) **completely replaces** the
+  system configuration.
+- If absent, the system configuration is used (`$XDG_CONFIG_HOME/praxion/apis.json`;
+  override with `PRAXION_SYSTEM_APIS`).
+- An invalid local file is an explicit error, never a silent fallback.
+- Credentials are referenced only by environment variable name
+  (`api_key_env`) and never stored in `apis.json`.
+
+Each endpoint declares `billing` (`FREE` or `PAID`). Free endpoints need no
+per-task financial authorization; paid endpoints require an explicit
+authorization per task and endpoint:
+
+```
+praxion api config inspect | validate [--scope system|project]
+praxion api endpoints [--category C]
+praxion api experience [--scope project|system] [--endpoint E] [--compare]
+praxion api route [--task T] [--category C] [--capability X] [--max-cost USD]
+praxion api authorize paid --project P --task T --endpoint E --max-cost USD --max-tokens N
+praxion api decisions
+```
+
+Routing reads both project experience (`.praxion/experience/experience.db`)
+and system experience (`$XDG_CONFIG_HOME/praxion/experience.db`), merged
+without double counting. Missing metrics stay distinct from measured zero.
+Endpoint selection prefers verified task-specific performance, is confidence-
+aware for small samples, and returns an explainable decision with per-endpoint
+rejection reasons. API endpoints mirror this at `/api/config`, `/api/endpoints`,
+`/api/experience`, `/api/route`, and `/api/authorize`.
+
+Task creation accepts `--category`, `--capability`, `--max-cost`, and
+`--expected-tokens` (API: `category`, `capabilities`, `max_cost_usd`,
+`expected_tokens`) for endpoint routing. Live provider verification remains
+NOT_TESTED without credentials; tests use local mock HTTP endpoints.
+
+## Status (v0.22.34) — what is actually implemented and verified
 
 Implemented and verified:
 

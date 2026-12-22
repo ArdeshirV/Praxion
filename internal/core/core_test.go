@@ -743,8 +743,8 @@ func TestDigestIgnoresAttemptRuntimeButCoversPackage(t *testing.T) {
 }
 
 func TestVersionMatchesRelease(t *testing.T) {
-	if Version != "0.22.33" {
-		t.Fatalf("core.Version=%q must match VERSION 0.22.33", Version)
+	if Version != "0.22.34" {
+		t.Fatalf("core.Version=%q must match VERSION 0.22.34", Version)
 	}
 }
 

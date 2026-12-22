@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"praxion/internal/apirouter"
 	"praxion/internal/circular"
 	"praxion/internal/core"
 	"praxion/internal/discovery"
@@ -67,6 +68,8 @@ type Engine struct {
 	Cfg             Config
 	Harness         harness.Harness
 	Router          *models.Router
+	APIRouter       *apirouter.Router
+	APIRouterErr    error
 	SkillRoots      []string
 	WorkerHarnesses map[string]harness.Harness // workerID -> harness
 	// TaskContext optionally wraps the context of each dispatched task so the
@@ -673,7 +676,7 @@ func (e Engine) executeTask(ctx context.Context, h harness.Harness, projectID st
 		}
 	} else if t.Mode == "model" {
 		var err error
-		ev, err = e.runModelTask(ctx, t, projectID)
+		ev, err = e.runModelTask(ctx, t, projectID, execID)
 		if err != nil {
 			if f := models.AsFailure(err); f != nil {
 				failKind = string(f.Kind)
@@ -934,6 +937,13 @@ func (e Engine) executeTask(ctx context.Context, h harness.Harness, projectID st
 	}
 	_ = e.Store.SyncBacklogForTask(t.ID, "COMPLETED")
 	_ = e.Store.SyncProblemForTask(t.ID, classification, ev.ID)
+	if e.APIRouter != nil {
+		quality := 0.6
+		if classification == "VERIFIED" {
+			quality = 1.0
+		}
+		e.APIRouter.RecordOutcome(execID, true, classification == "VERIFIED", quality, "task-outcome")
+	}
 	return TaskReport{TaskID: t.ID, Outcome: "COMPLETED", Detail: classification, Evidence: ev.ID}
 }
 

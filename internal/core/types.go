@@ -10,7 +10,7 @@ import (
 	"praxion/internal/discovery"
 )
 
-const Version = "0.22.33"
+const Version = "0.22.34"
 
 type Project struct {
 	ID           string  `json:"id"`
@@ -62,6 +62,10 @@ type Task struct {
 	Reason         string        `json:"reason"`
 	Worker         string        `json:"worker"`
 	Model          string        `json:"model"`
+	Category       string        `json:"category,omitempty"`
+	Capabilities   []string      `json:"capabilities,omitempty"`
+	MaxCostUSD     float64       `json:"max_cost_usd,omitempty"`
+	ExpectedTokens int           `json:"expected_tokens,omitempty"`
 	Mode           string        `json:"mode"` // process (default) or model
 	Prompt         string        `json:"prompt"`
 	SkillNames     []string      `json:"skill_names,omitempty"`

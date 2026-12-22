@@ -60,6 +60,7 @@ Baseline evidence: `go build ./...` PASS, `go vet ./...` PASS,
 | REVIEW-1 | Final verification: provider prompt_cache validation, self-management flows, full suite/race/cross-compile | P1 | VERIFIED | `go test ./... -count=1`, `-race`, Windows/macOS cross-compile, CLI doctor/validate PASS |
 | MODEL-2A | Prompt-cache acceptance: present-vs-absent metric parsing, Anthropic token total/cost correctness, component-change invalidation, dynamic isolation | P1 | VERIFIED | `TestCacheFieldsZeroVsAbsent`, `TestPromptComponentChangeInvalidatesStableHash`, `TestChatParsesAnthropicCacheUsage` (E2); live cache hits NOT_TESTED |
 | SELF-1A | Self-management lifecycle exercised end-to-end (inspect → problem → requirement/task → Harness execution → VERIFIED evidence → crash interrupt/recover without repeat → circular update/validate) | P1 | VERIFIED | real CLI runs on registered `praxion`/`self2` projects; `doctor`, `circular validate` PASS (E1/E2) |
+| API-ROUTER-1 | API-centric intelligent router: independent endpoint identity, dual-scope config (project replaces system; invalid local hard error), dual-scope experience stores with isolation/no double counting, FREE/PAID authorization with limits, confidence-aware verified-performance selection, explainable decisions, bounded failover, CLI/REST observability | P1 | VERIFIED | `internal/apirouter` + engine tests (E2); live provider/runtime NOT_TESTED |
 | DOC-1 | Docs synchronized with implementation (EN + FA README, CHANGELOG, governance, runbook) | P2 | VERIFIED | updated after review (R-14) |
 | PLAT-1 | Linux runtime acceptance | P1 | VERIFIED | full Go test suite on linux/amd64 |
 | PLAT-2 | Windows/macOS runtime acceptance | P3 | NOT_TESTED | cross-compile only (`make dist`) — environment unavailable |
@@ -94,7 +95,7 @@ Status legend: NOT_STARTED / IN_PROGRESS / IMPLEMENTED / VERIFIED.
 
 ## Final state
 
-- Version: 0.22.33
+- Version: 0.22.34
 - Git: milestone commit on main (see `git log`); no push performed
 - Build: `go build ./...` PASS; `go vet ./...` PASS
 - Tests: `go test ./... -count=1` PASS; `-race` PASS

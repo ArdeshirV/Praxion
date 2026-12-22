@@ -1,0 +1,456 @@
+package apirouter
+
+import (
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	_ "modernc.org/sqlite"
+)
+
+const experienceSchema = `
+CREATE TABLE IF NOT EXISTS observations (
+    id TEXT PRIMARY KEY,
+    scope TEXT NOT NULL,
+    project_id TEXT NOT NULL,
+    task_id TEXT NOT NULL DEFAULT '',
+    execution_id TEXT NOT NULL,
+    endpoint_id TEXT NOT NULL,
+    provider TEXT NOT NULL DEFAULT '',
+    model TEXT NOT NULL DEFAULT '',
+    model_version TEXT NOT NULL DEFAULT '',
+    category TEXT NOT NULL DEFAULT '',
+    capability TEXT NOT NULL DEFAULT '',
+    http_ok INTEGER NOT NULL DEFAULT 0,
+    http_reported INTEGER NOT NULL DEFAULT 0,
+    failure_kind TEXT NOT NULL DEFAULT '',
+    task_success INTEGER,
+    verified INTEGER,
+    quality REAL NOT NULL DEFAULT 0,
+    quality_method TEXT NOT NULL DEFAULT '',
+    latency_ms INTEGER NOT NULL DEFAULT 0,
+    latency_reported INTEGER NOT NULL DEFAULT 0,
+    prompt_tokens INTEGER NOT NULL DEFAULT 0,
+    completion_tokens INTEGER NOT NULL DEFAULT 0,
+    cost_usd REAL NOT NULL DEFAULT 0,
+    cost_reported INTEGER NOT NULL DEFAULT 0,
+    evidence_id TEXT NOT NULL DEFAULT '',
+    observed_at TEXT NOT NULL,
+    UNIQUE(scope, execution_id, endpoint_id)
+);
+CREATE INDEX IF NOT EXISTS idx_obs_endpoint ON observations(endpoint_id, category);
+CREATE INDEX IF NOT EXISTS idx_obs_scope_project ON observations(scope, project_id);
+CREATE TABLE IF NOT EXISTS authorizations (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    task_id TEXT NOT NULL,
+    endpoint_id TEXT NOT NULL,
+    max_cost_usd REAL NOT NULL,
+    max_tokens INTEGER NOT NULL,
+    used_cost_usd REAL NOT NULL DEFAULT 0,
+    used_tokens INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    UNIQUE(project_id, task_id, endpoint_id)
+);
+`
+
+// Experience is one scoped SQLite performance-experience store.
+type Experience struct{ Path string }
+
+func (e Experience) open() (*sql.DB, error) {
+	if err := os.MkdirAll(filepath.Dir(e.Path), 0o700); err != nil {
+		return nil, err
+	}
+	dsn := "file:" + e.Path + "?_pragma=busy_timeout(10000)&_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)"
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := db.Exec(experienceSchema); err != nil {
+		db.Close()
+		return nil, err
+	}
+	_ = os.Chmod(e.Path, 0o600)
+	return db, nil
+}
+
+// Observation is one endpoint execution observation. Pointer fields preserve
+// the difference between an unknown/unreported value and a measured zero.
+type Observation struct {
+	ID               string    `json:"id"`
+	Scope            string    `json:"scope"` // "system" or "project"
+	ProjectID        string    `json:"project_id"`
+	TaskID           string    `json:"task_id,omitempty"`
+	ExecutionID      string    `json:"execution_id"`
+	EndpointID       string    `json:"endpoint_id"`
+	Provider         string    `json:"provider"`
+	Model            string    `json:"model"`
+	ModelVersion     string    `json:"model_version,omitempty"`
+	Category         string    `json:"category,omitempty"`
+	Capability       string    `json:"capability,omitempty"`
+	HTTPOK           bool      `json:"http_ok"`
+	HTTPReported     bool      `json:"http_reported"`
+	FailureKind      string    `json:"failure_kind,omitempty"`
+	TaskSuccess      *bool     `json:"task_success,omitempty"`
+	Verified         *bool     `json:"verified,omitempty"`
+	Quality          float64   `json:"quality"`
+	QualityMethod    string    `json:"quality_method,omitempty"`
+	LatencyMS        int64     `json:"latency_ms"`
+	LatencyReported  bool      `json:"latency_reported"`
+	PromptTokens     int       `json:"prompt_tokens"`
+	CompletionTokens int       `json:"completion_tokens"`
+	CostUSD          float64   `json:"cost_usd"`
+	CostReported     bool      `json:"cost_reported"`
+	EvidenceID       string    `json:"evidence_id,omitempty"`
+	ObservedAt       time.Time `json:"observed_at"`
+}
+
+func boolPtr(b bool) *bool { return &b }
+func boolInt(p *bool) any {
+	if p == nil {
+		return nil
+	}
+	if *p {
+		return 1
+	}
+	return 0
+}
+
+// Record inserts one observation. A repeated (scope, execution_id, endpoint_id)
+// is ignored so the same execution is never counted twice in the same scope.
+func (e Experience) Record(o Observation) (bool, error) {
+	if o.Scope != "system" && o.Scope != "project" {
+		return false, fmt.Errorf("invalid experience scope %q", o.Scope)
+	}
+	if o.ExecutionID == "" || o.EndpointID == "" {
+		return false, errors.New("observation requires execution_id and endpoint_id")
+	}
+	if o.ObservedAt.IsZero() {
+		o.ObservedAt = time.Now().UTC()
+	}
+	if o.ID == "" {
+		o.ID = fmt.Sprintf("obs_%d_%s_%s", o.ObservedAt.UnixNano(), o.Scope, o.EndpointID)
+	}
+	db, err := e.open()
+	if err != nil {
+		return false, err
+	}
+	defer db.Close()
+	res, err := db.Exec(`INSERT OR IGNORE INTO observations
+		(id,scope,project_id,task_id,execution_id,endpoint_id,provider,model,model_version,category,capability,
+		 http_ok,http_reported,failure_kind,task_success,verified,quality,quality_method,
+		 latency_ms,latency_reported,prompt_tokens,completion_tokens,cost_usd,cost_reported,evidence_id,observed_at)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		o.ID, o.Scope, o.ProjectID, o.TaskID, o.ExecutionID, o.EndpointID, o.Provider, o.Model, o.ModelVersion,
+		strings.ToLower(strings.TrimSpace(o.Category)), o.Capability,
+		boolToInt(o.HTTPOK), boolToInt(o.HTTPReported), o.FailureKind, boolInt(o.TaskSuccess), boolInt(o.Verified),
+		o.Quality, o.QualityMethod, o.LatencyMS, boolToInt(o.LatencyReported), o.PromptTokens, o.CompletionTokens,
+		o.CostUSD, boolToInt(o.CostReported), o.EvidenceID, o.ObservedAt.UTC().Format(time.RFC3339Nano))
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}
+
+// UpdateTaskOutcome attaches verified task outcome/quality to an existing
+// observation without creating a second sample for the same execution.
+func (e Experience) UpdateTaskOutcome(scope, executionID, endpointID string, success, verified bool, quality float64, method string) error {
+	db, err := e.open()
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	q := `UPDATE observations SET task_success=?, verified=?, quality=?, quality_method=? WHERE execution_id=?`
+	args := []any{boolToInt(success), boolToInt(verified), quality, method, executionID}
+	if scope != "" {
+		q += " AND scope=?"
+		args = append(args, scope)
+	}
+	if endpointID != "" {
+		q += " AND endpoint_id=?"
+		args = append(args, endpointID)
+	}
+	_, err = db.Exec(q, args...)
+	return err
+}
+
+func boolToInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+// List filters observations deterministically.
+func (e Experience) List(scope, endpointID, category, projectID string) ([]Observation, error) {
+	db, err := e.open()
+	if err != nil {
+		return nil, err
+	}
+	defer db.Close()
+	q := "SELECT id,scope,project_id,task_id,execution_id,endpoint_id,provider,model,model_version,category,capability,http_ok,http_reported,failure_kind,task_success,verified,quality,quality_method,latency_ms,latency_reported,prompt_tokens,completion_tokens,cost_usd,cost_reported,evidence_id,observed_at FROM observations WHERE 1=1"
+	var args []any
+	if scope != "" {
+		q += " AND scope=?"
+		args = append(args, scope)
+	}
+	if endpointID != "" {
+		q += " AND endpoint_id=?"
+		args = append(args, endpointID)
+	}
+	if category != "" {
+		q += " AND category=?"
+		args = append(args, strings.ToLower(strings.TrimSpace(category)))
+	}
+	if projectID != "" {
+		q += " AND project_id=?"
+		args = append(args, projectID)
+	}
+	q += " ORDER BY observed_at, id"
+	rows, err := db.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Observation
+	for rows.Next() {
+		var o Observation
+		var httpOK, httpRep, latencyRep, costRep int
+		var ts, ver sql.NullInt64
+		var at string
+		if err := rows.Scan(&o.ID, &o.Scope, &o.ProjectID, &o.TaskID, &o.ExecutionID, &o.EndpointID,
+			&o.Provider, &o.Model, &o.ModelVersion, &o.Category, &o.Capability, &httpOK, &httpRep, &o.FailureKind,
+			&ts, &ver, &o.Quality, &o.QualityMethod, &o.LatencyMS, &latencyRep, &o.PromptTokens, &o.CompletionTokens,
+			&o.CostUSD, &costRep, &o.EvidenceID, &at); err != nil {
+			return nil, err
+		}
+		o.HTTPOK, o.HTTPReported = httpOK == 1, httpRep == 1
+		o.LatencyReported, o.CostReported = latencyRep == 1, costRep == 1
+		if ts.Valid {
+			b := ts.Int64 == 1
+			o.TaskSuccess = &b
+		}
+		if ver.Valid {
+			b := ver.Int64 == 1
+			o.Verified = &b
+		}
+		o.ObservedAt, _ = time.Parse(time.RFC3339Nano, at)
+		out = append(out, o)
+	}
+	return out, rows.Err()
+}
+
+// Stats is a confidence-aware aggregate. All measured counters are counts, not
+// guesses; missing values are tracked by the Reported flags in observations.
+type Stats struct {
+	EndpointID          string     `json:"endpoint_id"`
+	Samples             int        `json:"samples"`
+	AvailabilityOK      int        `json:"availability_ok"`
+	AvailabilityFail    int        `json:"availability_fail"`
+	TaskSuccesses       int        `json:"task_successes"`
+	TaskFailures        int        `json:"task_failures"`
+	TaskUnknown         int        `json:"task_unknown"`
+	VerifiedSamples     int        `json:"verified_samples"`
+	AvgQuality          float64    `json:"avg_quality"`
+	QualitySamples      int        `json:"quality_samples"`
+	AvgLatencyMS        float64    `json:"avg_latency_ms"`
+	LatencySamples      int        `json:"latency_samples"`
+	CostSamples         int        `json:"cost_samples"`
+	TotalCostUSD        float64    `json:"total_cost_usd"`
+	LastObservedAt      *time.Time `json:"last_observed_at,omitempty"`
+	SuccessRateEstimate float64    `json:"success_rate_estimate"`
+	Confidence          float64    `json:"confidence"`
+	WilsonLowerBound    float64    `json:"wilson_lower_bound"`
+}
+
+// Aggregate computes stats for one endpoint (optionally one category and
+// project) from observations. Confidence is tied to sample count.
+func Aggregate(obs []Observation) Stats {
+	st := Stats{}
+	for _, o := range obs {
+		st.Samples++
+		if o.HTTPOK {
+			st.AvailabilityOK++
+		} else {
+			st.AvailabilityFail++
+		}
+		if o.TaskSuccess != nil {
+			if *o.TaskSuccess {
+				st.TaskSuccesses++
+			} else {
+				st.TaskFailures++
+			}
+		} else {
+			st.TaskUnknown++
+		}
+		if o.Verified != nil && *o.Verified {
+			st.VerifiedSamples++
+		}
+		if o.QualityMethod != "" && o.Quality > 0 {
+			st.AvgQuality += o.Quality
+			st.QualitySamples++
+		}
+		if o.LatencyReported {
+			st.AvgLatencyMS += float64(o.LatencyMS)
+			st.LatencySamples++
+		}
+		if o.CostReported {
+			st.TotalCostUSD += o.CostUSD
+			st.CostSamples++
+		}
+		if st.LastObservedAt == nil || o.ObservedAt.After(*st.LastObservedAt) {
+			t := o.ObservedAt
+			st.LastObservedAt = &t
+		}
+	}
+	if st.QualitySamples > 0 {
+		st.AvgQuality /= float64(st.QualitySamples)
+	}
+	if st.LatencySamples > 0 {
+		st.AvgLatencyMS /= float64(st.LatencySamples)
+	}
+	known := st.TaskSuccesses + st.TaskFailures
+	if known > 0 {
+		st.SuccessRateEstimate = float64(st.TaskSuccesses) / float64(known)
+		st.WilsonLowerBound = wilsonLower(st.TaskSuccesses, known, 1.96)
+	}
+	// Confidence grows with sample count; 0 at 0 samples, approaching 1.
+	st.Confidence = float64(known) / float64(known+5)
+	return st
+}
+
+func wilsonLower(successes, n int, z float64) float64 {
+	if n == 0 {
+		return 0
+	}
+	p := float64(successes) / float64(n)
+	zn := z * z
+	denom := 1 + zn/float64(n)
+	centre := p + zn/(2*float64(n))
+	margin := z * math.Sqrt((p*(1-p)+zn/(4*float64(n)))/float64(n))
+	v := (centre - margin) / denom
+	if v < 0 {
+		return 0
+	}
+	if v > 1 {
+		return 1
+	}
+	return v
+}
+
+// PaidAuthorization is the explicit financial authorization for one paid
+// endpoint used by one task.
+type PaidAuthorization struct {
+	ID          string    `json:"id"`
+	ProjectID   string    `json:"project_id"`
+	TaskID      string    `json:"task_id"`
+	EndpointID  string    `json:"endpoint_id"`
+	MaxCostUSD  float64   `json:"max_cost_usd"`
+	MaxTokens   int       `json:"max_tokens"`
+	UsedCostUSD float64   `json:"used_cost_usd"`
+	UsedTokens  int       `json:"used_tokens"`
+	CreatedAt   time.Time `json:"created_at"`
+}
+
+func (e Experience) AuthorizePaid(a PaidAuthorization) (PaidAuthorization, error) {
+	if a.ProjectID == "" || a.TaskID == "" || a.EndpointID == "" {
+		return PaidAuthorization{}, errors.New("authorization requires project, task and endpoint")
+	}
+	if a.MaxCostUSD <= 0 || a.MaxTokens <= 0 {
+		return PaidAuthorization{}, errors.New("authorization requires positive max_cost_usd and max_tokens")
+	}
+	if a.ID == "" {
+		a.ID = fmt.Sprintf("auth_%d_%s", time.Now().UTC().UnixNano(), a.EndpointID)
+	}
+	if a.CreatedAt.IsZero() {
+		a.CreatedAt = time.Now().UTC()
+	}
+	db, err := e.open()
+	if err != nil {
+		return PaidAuthorization{}, err
+	}
+	defer db.Close()
+	_, err = db.Exec(`INSERT INTO authorizations(id,project_id,task_id,endpoint_id,max_cost_usd,max_tokens,used_cost_usd,used_tokens,created_at)
+		VALUES (?,?,?,?,?,?,0,0,?)
+		ON CONFLICT(project_id,task_id,endpoint_id) DO UPDATE SET max_cost_usd=excluded.max_cost_usd, max_tokens=excluded.max_tokens`,
+		a.ID, a.ProjectID, a.TaskID, a.EndpointID, a.MaxCostUSD, a.MaxTokens, a.CreatedAt.UTC().Format(time.RFC3339Nano))
+	if err != nil {
+		return PaidAuthorization{}, err
+	}
+	return e.GetAuthorization(a.ProjectID, a.TaskID, a.EndpointID)
+}
+
+func (e Experience) GetAuthorization(projectID, taskID, endpointID string) (PaidAuthorization, error) {
+	db, err := e.open()
+	if err != nil {
+		return PaidAuthorization{}, err
+	}
+	defer db.Close()
+	var a PaidAuthorization
+	var at string
+	err = db.QueryRow(`SELECT id,project_id,task_id,endpoint_id,max_cost_usd,max_tokens,used_cost_usd,used_tokens,created_at
+		FROM authorizations WHERE project_id=? AND task_id=? AND endpoint_id=?`, projectID, taskID, endpointID).
+		Scan(&a.ID, &a.ProjectID, &a.TaskID, &a.EndpointID, &a.MaxCostUSD, &a.MaxTokens, &a.UsedCostUSD, &a.UsedTokens, &at)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return PaidAuthorization{}, fmt.Errorf("no paid authorization for task %s endpoint %s", taskID, endpointID)
+		}
+		return PaidAuthorization{}, err
+	}
+	a.CreatedAt, _ = time.Parse(time.RFC3339Nano, at)
+	return a, nil
+}
+
+// RecordAuthorizedUsage adds actual usage against an authorization. Exceeding
+// the authorized limits is reported (never hidden), but the executed call is
+// still accounted for.
+func (e Experience) RecordAuthorizedUsage(projectID, taskID, endpointID string, cost float64, tokens int) error {
+	db, err := e.open()
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	res, err := db.Exec(`UPDATE authorizations SET used_cost_usd=used_cost_usd+?, used_tokens=used_tokens+?
+		WHERE project_id=? AND task_id=? AND endpoint_id=?`, cost, tokens, projectID, taskID, endpointID)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return fmt.Errorf("no paid authorization for task %s endpoint %s", taskID, endpointID)
+	}
+	return nil
+}
+
+// SystemExperiencePath returns the system-wide experience database path.
+func SystemExperiencePath() (string, error) {
+	if v := os.Getenv("PRAXION_SYSTEM_EXPERIENCE"); v != "" {
+		return v, nil
+	}
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "praxion", "experience.db"), nil
+}
+
+// ProjectExperiencePath returns the project-local experience database path.
+func ProjectExperiencePath(workspaceRoot string) string {
+	return filepath.Join(workspaceRoot, ".praxion", "experience", "experience.db")
+}
+
+// Dump is a JSON-auditable snapshot of a store.
+func (e Experience) Dump() ([]byte, error) {
+	obs, err := e.List("", "", "", "")
+	if err != nil {
+		return nil, err
+	}
+	return json.MarshalIndent(map[string]any{"path": e.Path, "observations": obs}, "", "  ")
+}

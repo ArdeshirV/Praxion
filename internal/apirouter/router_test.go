@@ -1,0 +1,228 @@
+package apirouter
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+func writeConfig(t *testing.T, path, body string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+const twoEndpoints = `{
+  "schema_version": 1,
+  "endpoints": [
+    {"id":"ep-free","provider":"p1","base_url":"http://127.0.0.1:1/v1","model":"same-model","billing":"FREE","capabilities":["code"],"context_window":32000},
+    {"id":"ep-paid","provider":"p2","base_url":"http://127.0.0.1:2/v1","model":"same-model","billing":"PAID","capabilities":["code"],"context_window":32000,"cost_per_1k_in":1,"cost_per_1k_out":2}
+  ]
+}`
+
+func TestConfigResolutionScopes(t *testing.T) {
+	root := t.TempDir()
+	sys := filepath.Join(t.TempDir(), "system-apis.json")
+	t.Setenv("PRAXION_SYSTEM_APIS", sys)
+	writeConfig(t, sys, twoEndpoints)
+
+	// No project config -> system config
+	res, err := ResolveConfig(root)
+	if err != nil || res.Scope != "system" || len(res.Config.Endpoints) != 2 {
+		t.Fatalf("expected system scope: %+v err=%v", res, err)
+	}
+	// Valid project config completely replaces system config (no merge)
+	writeConfig(t, ProjectConfigPath(root), `{"schema_version":1,"endpoints":[{"id":"only-local","provider":"p","base_url":"http://localhost:9/v1","model":"m","billing":"FREE"}]}`)
+	res, err = ResolveConfig(root)
+	if err != nil || res.Scope != "project" || len(res.Config.Endpoints) != 1 || res.Config.Endpoints[0].ID != "only-local" {
+		t.Fatalf("project config must replace system config: %+v err=%v", res, err)
+	}
+	// Invalid local config is an explicit error, never a silent fallback.
+	writeConfig(t, ProjectConfigPath(root), `{"schema_version":1,"endpoints":[{"id":"bad","provider":"p","base_url":"http://x","model":"m","billing":"BOGUS"}]}`)
+	if _, err := ResolveConfig(root); err == nil {
+		t.Fatal("invalid project config must fail, not fall back to system")
+	}
+	// Schema version mismatch rejected.
+	writeConfig(t, ProjectConfigPath(root), `{"schema_version":2,"endpoints":[]}`)
+	if _, err := ResolveConfig(root); err == nil {
+		t.Fatal("wrong schema_version must fail")
+	}
+}
+
+func TestTwoEndpointsSameModelIndependentProfiles(t *testing.T) {
+	exp := &Experience{Path: filepath.Join(t.TempDir(), "exp.db")}
+	ok := true
+	if _, err := exp.Record(Observation{Scope: "project", ProjectID: "p", ExecutionID: "e1", EndpointID: "ep-free", Model: "same-model", TaskSuccess: &ok, ObservedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	a, _ := exp.List("project", "ep-free", "", "")
+	b, _ := exp.List("project", "ep-paid", "", "")
+	if len(a) != 1 || len(b) != 0 {
+		t.Fatalf("same model endpoints must keep separate profiles: free=%d paid=%d", len(a), len(b))
+	}
+	// Duplicate execution/endpoint in same scope not double counted.
+	inserted, err := exp.Record(Observation{Scope: "project", ProjectID: "p", ExecutionID: "e1", EndpointID: "ep-free", Model: "same-model"})
+	if err != nil || inserted {
+		t.Fatalf("duplicate must be ignored: inserted=%v err=%v", inserted, err)
+	}
+}
+
+func TestDualScopeIsolationAndMerge(t *testing.T) {
+	proj := &Experience{Path: filepath.Join(t.TempDir(), "proj.db")}
+	sys := &Experience{Path: filepath.Join(t.TempDir(), "sys.db")}
+	ok := true
+	if _, err := proj.Record(Observation{Scope: "project", ProjectID: "p1", ExecutionID: "e1", EndpointID: "a", TaskSuccess: &ok}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sys.Record(Observation{Scope: "system", ProjectID: "p2", ExecutionID: "e2", EndpointID: "a", TaskSuccess: &ok}); err != nil {
+		t.Fatal(err)
+	}
+	po, _ := proj.List("project", "a", "", "")
+	so, _ := sys.List("system", "a", "", "")
+	if len(po) != 1 || len(so) != 1 {
+		t.Fatalf("scopes must be independent: project=%d system=%d", len(po), len(so))
+	}
+	merged := MergeStats(po, so)
+	if len(merged) != 2 {
+		t.Fatalf("both experiences must be consulted without duplicate counting: %d", len(merged))
+	}
+	// Same execution in both scopes is counted once during routing merge.
+	_, _ = proj.Record(Observation{Scope: "project", ProjectID: "p1", ExecutionID: "e9", EndpointID: "a", TaskSuccess: &ok})
+	_, _ = sys.Record(Observation{Scope: "system", ProjectID: "p1", ExecutionID: "e9", EndpointID: "a", TaskSuccess: &ok})
+	po, _ = proj.List("project", "a", "", "")
+	so = []Observation{{ExecutionID: "e9", EndpointID: "a"}, {ExecutionID: "e10", EndpointID: "a"}}
+	if got := len(MergeStats(po, so)); got != 3 {
+		t.Fatalf("overlapping execution must merge once: got %d", got)
+	}
+}
+
+func TestPaidRequiresAuthorizationAndFreeDoesNot(t *testing.T) {
+	dir := t.TempDir()
+	exp := &Experience{Path: filepath.Join(dir, "exp.db")}
+	cfg, err := parseConfig([]byte(twoEndpoints))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := New(cfg, "project", exp, exp, exp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dec, sel, err := r.Select("p", TaskRequirement{TaskID: "t1", Capabilities: []string{"code"}, EstimateTokens: 1000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !dec.Routed || sel == "" {
+		t.Fatalf("free endpoint must be selectable without financial authorization: %+v", dec)
+	}
+	// Force paid only by excluding free.
+	dec, sel, _ = r.Select("p", TaskRequirement{TaskID: "t1", Capabilities: []string{"code"}, EstimateTokens: 1000, Exclude: []string{"ep-free"}})
+	if dec.Routed {
+		t.Fatalf("paid endpoint must not be selected without authorization: %s %+v", sel, dec)
+	}
+	for _, c := range dec.Candidates {
+		if c.EndpointID == "ep-paid" && c.RejectReason == "" {
+			t.Fatalf("paid rejection must be explained: %+v", c)
+		}
+	}
+	// Authorize with sufficient limits.
+	if _, err := exp.AuthorizePaid(PaidAuthorization{ProjectID: "p", TaskID: "t1", EndpointID: "ep-paid", MaxCostUSD: 2, MaxTokens: 10000}); err != nil {
+		t.Fatal(err)
+	}
+	dec, sel, _ = r.Select("p", TaskRequirement{TaskID: "t1", Capabilities: []string{"code"}, EstimateTokens: 1000, Exclude: []string{"ep-free"}})
+	if !dec.Routed || sel != "ep-paid" {
+		t.Fatalf("authorized paid endpoint must be selectable: %+v", dec)
+	}
+	// Exhausted budget denies selection.
+	if err := exp.RecordAuthorizedUsage("p", "t1", "ep-paid", 2.0, 10); err != nil {
+		t.Fatal(err)
+	}
+	dec, _, _ = r.Select("p", TaskRequirement{TaskID: "t1", Capabilities: []string{"code"}, EstimateTokens: 1000, Exclude: []string{"ep-free"}})
+	if dec.Routed {
+		t.Fatal("exhausted paid authorization must deny selection")
+	}
+	// Unauthorized paid: exhausted/unavailable paid must not be silently selected.
+}
+
+func TestSelectionPrefersVerifiedTaskPerformance(t *testing.T) {
+	plain := &Experience{Path: filepath.Join(t.TempDir(), "plain.db")}
+	fast := &Experience{Path: filepath.Join(t.TempDir(), "fast.db")}
+	cfg, _ := parseConfig([]byte(`{"schema_version":1,"endpoints":[
+		{"id":"ep-a","provider":"p","base_url":"http://127.0.0.1:1/v1","model":"m","billing":"FREE","capabilities":["code"]},
+		{"id":"ep-b","provider":"p","base_url":"http://127.0.0.1:2/v1","model":"m","billing":"FREE","capabilities":["code"]}
+	]}`))
+	r, _ := New(cfg, "project", plain, fast, plain)
+	ok := true
+	// ep-a has one success; ep-b has many verified category successes.
+	_, _ = plain.Record(Observation{Scope: "project", ProjectID: "p", ExecutionID: "a1", EndpointID: "ep-a", Category: "debugging", TaskSuccess: &ok, Quality: 0.5, QualityMethod: "manual"})
+	for i := 0; i < 20; i++ {
+		_, _ = fast.Record(Observation{Scope: "system", ProjectID: "other", ExecutionID: "b" + string(rune('a'+i)), EndpointID: "ep-b", Category: "debugging", TaskSuccess: &ok, Verified: &ok, Quality: 0.9, QualityMethod: "verified"})
+	}
+	dec, sel, _ := r.Select("p", TaskRequirement{TaskID: "t", Category: "debugging", Capabilities: []string{"code"}, EstimateTokens: 1000})
+	if !dec.Routed || sel != "ep-b" {
+		t.Fatalf("verified task-specific performance must win: selected=%s decision=%+v", sel, dec)
+	}
+	// Reproducible: same inputs same decision.
+	dec2, sel2, _ := r.Select("p", TaskRequirement{TaskID: "t", Category: "debugging", Capabilities: []string{"code"}, EstimateTokens: 1000})
+	if sel != sel2 || len(dec.Candidates) != len(dec2.Candidates) || dec.Reason != dec2.Reason {
+		t.Fatalf("routing decision must be deterministic")
+	}
+}
+
+func TestInsufficientSamplesConservativeAndMissingMetricsZero(t *testing.T) {
+	exp := &Experience{Path: filepath.Join(t.TempDir(), "exp.db")}
+	ok := true
+	_, _ = exp.Record(Observation{Scope: "project", ProjectID: "p", ExecutionID: "e1", EndpointID: "a", TaskSuccess: &ok})
+	obs, _ := exp.List("project", "a", "", "")
+	st := Aggregate(obs)
+	if st.Confidence >= 0.5 || st.Samples != 1 {
+		t.Fatalf("one success must stay low confidence: %+v", st)
+	}
+	if st.LatencySamples != 0 || st.CostSamples != 0 {
+		t.Fatalf("missing metrics must not be recorded as measured samples: %+v", st)
+	}
+	// Explicit zero latency is a reported measurement.
+	_, _ = exp.Record(Observation{Scope: "project", ProjectID: "p", ExecutionID: "e2", EndpointID: "a", LatencyMS: 0, LatencyReported: true, CostUSD: 0, CostReported: true})
+	obs, _ = exp.List("project", "a", "", "")
+	st = Aggregate(obs)
+	if st.LatencySamples != 1 || st.CostSamples != 1 {
+		t.Fatalf("reported zero must remain distinguishable from missing: %+v", st)
+	}
+}
+
+func TestModelVersionChangePreservesHistoricalAttribution(t *testing.T) {
+	exp := &Experience{Path: filepath.Join(t.TempDir(), "exp.db")}
+	ok := true
+	_, _ = exp.Record(Observation{Scope: "project", ProjectID: "p", ExecutionID: "e1", EndpointID: "ep", Model: "m", ModelVersion: "v1", TaskSuccess: &ok})
+	_, _ = exp.Record(Observation{Scope: "project", ProjectID: "p", ExecutionID: "e2", EndpointID: "ep", Model: "m", ModelVersion: "v2", TaskSuccess: &ok})
+	obs, _ := exp.List("project", "ep", "", "")
+	if len(obs) != 2 || obs[0].ModelVersion != "v1" || obs[1].ModelVersion != "v2" {
+		t.Fatalf("versions must be preserved per observation: %+v", obs)
+	}
+}
+
+func TestModelIdentityChangeDoesNotPolluteHistory(t *testing.T) {
+	exp := &Experience{Path: filepath.Join(t.TempDir(), "exp.db")}
+	ok, bad := true, false
+	_, _ = exp.Record(Observation{Scope: "project", ProjectID: "p", ExecutionID: "e1", EndpointID: "ep", Model: "m", ModelVersion: "v1", TaskSuccess: &ok})
+	_, _ = exp.Record(Observation{Scope: "project", ProjectID: "p", ExecutionID: "e2", EndpointID: "ep", Model: "m", ModelVersion: "v2", TaskSuccess: &bad})
+	cfg, _ := parseConfig([]byte(`{"schema_version":1,"endpoints":[
+		{"id":"ep","provider":"p","base_url":"http://127.0.0.1:1/v1","model":"m","model_version":"v2","billing":"FREE"}
+	]}`))
+	r, _ := New(cfg, "project", exp, nil, exp)
+	dec, sel, err := r.Select("p", TaskRequirement{TaskID: "t"})
+	if err != nil || !dec.Routed || sel != "ep" {
+		t.Fatalf("select failed: %+v %v", dec, err)
+	}
+	if len(dec.Candidates) != 1 {
+		t.Fatal("expected one candidate")
+	}
+	st := dec.Candidates[0].Stats
+	if st.Samples != 1 || st.TaskFailures != 1 || st.TaskSuccesses != 0 {
+		t.Fatalf("stats must be scoped to current model version v2 only: %+v", st)
+	}
+}

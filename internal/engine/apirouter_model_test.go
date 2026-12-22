@@ -1,0 +1,239 @@
+package engine
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"praxion/internal/apirouter"
+	"praxion/internal/core"
+)
+
+func apiRouterEngine(t *testing.T, cfgBody string, endpoints []*httptest.Server) (Engine, string, *apirouter.Router) {
+	t.Helper()
+	root := t.TempDir()
+	for i, srv := range endpoints {
+		cfgBody = strings.ReplaceAll(cfgBody, "SERVER"+string(rune('0'+i)), srv.URL)
+	}
+	apisPath := filepath.Join(root, ".praxion", "apis.json")
+	if err := writeFile(apisPath, cfgBody); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PRAXION_SYSTEM_EXPERIENCE", filepath.Join(t.TempDir(), "sys-exp.db"))
+	res, err := apirouter.ResolveConfig(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sysPath, _ := apirouter.SystemExperiencePath()
+	projExp := &apirouter.Experience{Path: filepath.Join(root, ".praxion", "experience", "experience.db")}
+	sysExp := &apirouter.Experience{Path: sysPath}
+	r, err := apirouter.New(res.Config, res.Scope, projExp, sysExp, projExp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := core.Store{Path: filepath.Join(t.TempDir(), "praxion.db")}
+	if err := store.Init(); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Update("ProjectCreated", func(st *core.State) error {
+		st.Projects["p"] = core.Project{ID: "p", Name: "p", Development: "ACTIVE", Mode: "AUTONOMOUS_EXECUTION", Workspace: root}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	e := Engine{Store: store, Cfg: DefaultConfig(), APIRouter: r}
+	return e, "p", r
+}
+
+func TestAPIRouterModelTaskFreeEndpointNoAuth(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"choices":[{"message":{"content":"hello"}}],"usage":{"prompt_tokens":10,"completion_tokens":5}}`)
+	}))
+	defer srv.Close()
+	cfg := `{"schema_version":1,"endpoints":[{"id":"ep-free","provider":"prov","base_url":"SERVER0/v1","model":"m","billing":"FREE","capabilities":["code"],"context_window":32000}]}`
+	e, p, r := apiRouterEngine(t, cfg, []*httptest.Server{srv})
+	ws := t.TempDir()
+	var tid string
+	err := e.Store.Update("TaskCreated", func(st *core.State) error {
+		st.Tasks["t"] = core.Task{ID: "t", ProjectID: p, State: "READY", Mode: "model", Model: "auto", Prompt: "do it",
+			Capabilities: []string{"code"}, Category: "code_generation", Workspace: ws, MaxRetries: 1, TimeoutSeconds: 60, Risk: "R1"}
+		tid = "t"
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reports, err := e.RunOnce(context.Background(), p, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reports) != 1 || reports[0].Outcome != "COMPLETED" {
+		t.Fatalf("free endpoint must execute without authorization: %+v", reports)
+	}
+	_ = tid
+	obs, _ := r.ProjectExp.List("project", "ep-free", "", p)
+	sysObs, _ := r.SystemExp.List("system", "ep-free", "", "")
+	if len(obs) != 1 || len(sysObs) != 1 {
+		t.Fatalf("both experience scopes must be updated: project=%d system=%d", len(obs), len(sysObs))
+	}
+	// send same execution again -> no duplicate sample
+	if _, err := r.ProjectExp.Record(obs[0]); err != nil {
+		t.Fatal(err)
+	}
+	obs2, _ := r.ProjectExp.List("project", "ep-free", "", p)
+	if len(obs2) != 1 {
+		t.Fatalf("same execution must not be double counted: %d", len(obs2))
+	}
+}
+
+func TestAPIRouterModelTaskPaidRequiresAuthAndBudget(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"choices":[{"message":{"content":"paid"}}],"usage":{"prompt_tokens":10,"completion_tokens":5}}`)
+	}))
+	defer srv.Close()
+	cfg := `{"schema_version":1,"endpoints":[{"id":"ep-paid","provider":"prov","base_url":"SERVER0/v1","model":"m","billing":"PAID","capabilities":["code"],"context_window":32000,"cost_per_1k_in":1,"cost_per_1k_out":2}]}`
+	e, p, r := apiRouterEngine(t, cfg, []*httptest.Server{srv})
+	task := core.Task{ID: "t", ProjectID: p, State: "READY", Mode: "model", Model: "auto", Prompt: "do it",
+		Capabilities: []string{"code"}, Category: "code_generation", Workspace: t.TempDir(), MaxRetries: 0, TimeoutSeconds: 60, Risk: "R1"}
+	if err := e.Store.Update("TaskCreated", func(st *core.State) error {
+		st.Tasks["t"] = task
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	reports, err := e.RunOnce(context.Background(), p, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reports) == 1 && reports[0].Outcome == "COMPLETED" {
+		t.Fatal("unauthorized paid endpoint must not execute")
+	}
+	// Authorize and rerun.
+	if _, err := r.PaidAuth.AuthorizePaid(apirouter.PaidAuthorization{ProjectID: p, TaskID: "t", EndpointID: "ep-paid", MaxCostUSD: 5, MaxTokens: 100000}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Store.Update("TaskReset", func(st *core.State) error {
+		task := st.Tasks["t"]
+		task.State = "READY"
+		task.Retries = 0
+		task.NextRetryAt = nil
+		st.Tasks["t"] = task
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	reports, err = e.RunOnce(context.Background(), p, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reports) != 1 || reports[0].Outcome != "COMPLETED" {
+		t.Fatalf("authorized paid endpoint must execute: %+v", reports)
+	}
+	auth, _ := r.PaidAuth.GetAuthorization(p, "t", "ep-paid")
+	if auth.UsedTokens == 0 {
+		t.Fatalf("authorized usage not recorded: %+v", auth)
+	}
+}
+
+func writeFile(path, body string) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	return os.WriteFile(path, []byte(body), 0o600)
+}
+
+func TestAPIRouterFailoverToSecondEndpoint(t *testing.T) {
+	var firstCalls, secondCalls int
+	bad := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		firstCalls++
+		w.WriteHeader(http.StatusServiceUnavailable)
+		io.WriteString(w, `{"error":"down"}`)
+	}))
+	defer bad.Close()
+	good := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		secondCalls++
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"choices":[{"message":{"content":"from-good"}}],"usage":{"prompt_tokens":10,"completion_tokens":5}}`)
+	}))
+	defer good.Close()
+	cfg := `{"schema_version":1,"endpoints":[
+		{"id":"ep-a","provider":"p1","base_url":"SERVER0/v1","model":"m","billing":"FREE","capabilities":["code"],"context_window":32000},
+		{"id":"ep-b","provider":"p2","base_url":"SERVER1/v1","model":"m","billing":"FREE","capabilities":["code"],"context_window":32000}
+	]}`
+	e, p, r := apiRouterEngine(t, cfg, []*httptest.Server{bad, good})
+	if err := e.Store.Update("TaskCreated", func(st *core.State) error {
+		st.Tasks["t"] = core.Task{ID: "t", ProjectID: p, State: "READY", Mode: "model", Model: "auto", Prompt: "do it",
+			Capabilities: []string{"code"}, Category: "code_generation", Workspace: t.TempDir(), MaxRetries: 1, TimeoutSeconds: 60, Risk: "R1"}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	reports, err := e.RunOnce(context.Background(), p, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reports) != 1 || reports[0].Outcome != "COMPLETED" {
+		t.Fatalf("second endpoint should succeed after first fails: %+v calls=%d/%d", reports, firstCalls, secondCalls)
+	}
+	if secondCalls != 1 {
+		t.Fatalf("second endpoint calls=%d", secondCalls)
+	}
+	// Both observations recorded separately, failure attributed to ep-a only.
+	obsA, _ := r.ProjectExp.List("project", "ep-a", "", p)
+	obsB, _ := r.ProjectExp.List("project", "ep-b", "", p)
+	if len(obsA) != 1 || obsA[0].HTTPOK || len(obsB) != 1 || !obsB[0].HTTPOK {
+		t.Fatalf("observations not attributed independently: A=%+v B=%+v", obsA, obsB)
+	}
+	// Task outcome recorded on successful endpoint only (and no duplicate sample).
+	obsB2, _ := r.ProjectExp.List("project", "ep-b", "", p)
+	if len(obsB2) != 1 || obsB2[0].TaskSuccess == nil || !*obsB2[0].TaskSuccess {
+		t.Fatalf("task outcome not attached to successful observation: %+v", obsB2)
+	}
+}
+
+func TestAPIRouterResultsAttachVerifiedOutcome(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"choices":[{"message":{"content":"ok"}}],"usage":{"prompt_tokens":10,"completion_tokens":5}}`)
+	}))
+	defer srv.Close()
+	cfg := `{"schema_version":1,"endpoints":[{"id":"ep-free","provider":"prov","base_url":"SERVER0/v1","model":"m","billing":"FREE","capabilities":["code"],"context_window":32000}]}`
+	e, p, r := apiRouterEngine(t, cfg, []*httptest.Server{srv})
+	ws := t.TempDir()
+	if err := writeFile(filepath.Join(ws, "check.txt"), "ok"); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Store.Update("TaskCreated", func(st *core.State) error {
+		st.Tasks["t"] = core.Task{ID: "t", ProjectID: p, State: "READY", Mode: "model", Model: "auto", Prompt: "do it",
+			Capabilities: []string{"code"}, Category: "code_generation", Workspace: ws, MaxRetries: 1, TimeoutSeconds: 60, Risk: "R1",
+			Verify: []string{"sh", "-c", "test -f check.txt"}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	reports, err := e.RunOnce(context.Background(), p, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reports) != 1 || reports[0].Outcome != "COMPLETED" {
+		t.Fatalf("reports=%+v", reports)
+	}
+	obs, _ := r.ProjectExp.List("project", "ep-free", "", p)
+	if len(obs) != 1 || obs[0].Verified == nil || !*obs[0].Verified || obs[0].Quality < 0.99 {
+		t.Fatalf("verified outcome not recorded: %+v", obs)
+	}
+	sysObs, _ := r.SystemExp.List("system", "ep-free", "", "")
+	if len(sysObs) != 1 || sysObs[0].Verified == nil || !*sysObs[0].Verified {
+		t.Fatalf("system experience not updated with outcome: %+v", sysObs)
+	}
+}

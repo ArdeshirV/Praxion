@@ -199,6 +199,7 @@ type ChatResult struct {
 	CacheReadTokens      int     `json:"cache_read_tokens,omitempty"`
 	CacheHitRatio        float64 `json:"cache_hit_ratio,omitempty"`
 	CacheSavingsUSD      float64 `json:"cache_savings_usd,omitempty"`
+	ResponseModel        string  `json:"response_model,omitempty"`
 	StablePromptHash     string  `json:"stable_prompt_hash,omitempty"`
 	UsageMetricsReported bool    `json:"usage_metrics_reported,omitempty"`
 }
@@ -318,6 +319,7 @@ func (r *Router) chatOnce(ctx context.Context, profile Profile, provider Provide
 			resp.StatusCode, retryAfter, excerpt)
 	}
 	var parsed struct {
+		Model   string `json:"model"`
 		Choices []struct {
 			Message struct {
 				Content string `json:"content"`
@@ -345,6 +347,7 @@ func (r *Router) chatOnce(ctx context.Context, profile Profile, provider Provide
 	}
 	res := ChatResult{
 		Model:                modelName,
+		ResponseModel:        parsed.Model,
 		Content:              content,
 		PromptTokens:         parsed.Usage.PromptTokens,
 		CompletionTokens:     parsed.Usage.CompletionTokens,

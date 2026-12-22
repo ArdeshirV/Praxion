@@ -92,3 +92,18 @@ provider-reported cached tokens and computes cache-adjusted cost only when
 metrics and `cache_cost_per_1k_in` are present. Unreported metrics stay zero. Anthropic usage totals input as uncached +
 cache creation + cache read; only cache reads receive the discounted
 `cache_cost_per_1k_in` price.
+
+## API-centric intelligent router
+
+`internal/apirouter` evaluates API endpoints independently of model names and
+uses an OpenAI-compatible call per endpoint. `config.go` resolves project
+`.praxion/apis.json` over system `apis.json` (hard error on invalid local
+config). `store.go` persists append-only per-endpoint observations and paid
+authorizations in separate project and system SQLite stores with
+`UNIQUE(scope, execution_id, endpoint_id)` duplicate protection.
+`router.go` filters deterministically (capabilities, context, category, cost
+ceiling, paid authorization), merges project and system experience without
+double counting, applies confidence-aware scoring over verified task-specific
+performance, and returns explainable candidates. The engine records HTTP,
+latency, token, cost and outcome observations to both scopes and supports
+bounded failover across eligible endpoints without repeating completed work.
