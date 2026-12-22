@@ -118,6 +118,15 @@ func TestModelTaskFailsOnProviderErrorAndRetries(t *testing.T) {
 	defer ts.Close()
 	e, p, _ := modelEngine(t, ts)
 	e.Cfg.MaxRetries = 0
+	// Clear the task-level retry budget so the engine default applies.
+	if err := e.Store.Update("TaskRetries", func(st *core.State) error {
+		task := st.Tasks["t_model"]
+		task.MaxRetries = 0
+		st.Tasks["t_model"] = task
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := e.RunOnce(context.Background(), p, false); err != nil {
 		t.Fatal(err)
 	}

@@ -208,7 +208,7 @@ func (e Engine) Recover(projectID string) (requeued, preserved []string, err err
 			if !ok || task.State != "BLOCKED" {
 				return nil
 			}
-			if task.Retries > e.Cfg.MaxRetries {
+			if task.Retries > e.effectiveMaxRetries(task) {
 				return nil // preserve as BLOCKED for human review
 			}
 			if err := core.Transition(&task, "READY"); err != nil {

@@ -93,11 +93,12 @@ func (e Engine) recoverFailedAttempt(projectID, taskID string, ev core.Evidence,
 			if !ok || task.State != "WAITING" {
 				return nil
 			}
-			if task.Retries > e.Cfg.MaxRetries {
+			maxRetries := e.effectiveMaxRetries(task)
+			if task.Retries > maxRetries {
 				if err := core.Transition(&task, "BLOCKED"); err != nil {
 					return err
 				}
-				task.Reason = fmt.Sprintf("%s | retry budget exhausted (%d/%d): task preserved for intervention", task.Reason, task.Retries, e.Cfg.MaxRetries)
+				task.Reason = fmt.Sprintf("%s | retry budget exhausted (%d/%d): task preserved for intervention", task.Reason, task.Retries, maxRetries)
 				task.NextRetryAt = nil
 				if cont != nil {
 					task.Continuation = cont
@@ -198,6 +199,15 @@ func (e Engine) taskByID(taskID string) (*core.Task, error) {
 		return nil, fmt.Errorf("task %s not found", taskID)
 	}
 	return &t, nil
+}
+
+// effectiveMaxRetries returns the per-task retry budget when the task
+// specifies a positive value, otherwise the engine configuration default.
+func (e Engine) effectiveMaxRetries(t core.Task) int {
+	if t.MaxRetries > 0 {
+		return t.MaxRetries
+	}
+	return e.Cfg.MaxRetries
 }
 
 // taskSuccessShouldBeFalse reports whether the failure kind represents an

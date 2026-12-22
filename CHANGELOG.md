@@ -1,5 +1,15 @@
 # 📜 Changelog
 
+## 0.22.55 — 2026-12-22
+
+### Fixed — per-task retry budget honored
+- Retry exhaustion now respects the Task's own `max_retries` when set positive,
+  falling back to the engine configuration default only when the task leaves it
+  unset; previously the engine default always overrode a task's explicit retry
+  budget. Test `TestEffectiveMaxRetriesHonorsTaskOverride`; retry test updated
+  to clear the task-level budget when exercising the engine default.
+
+
 ## 0.22.54 — 2026-12-22
 
 ### Fixed — failed task outcomes feed endpoint experience

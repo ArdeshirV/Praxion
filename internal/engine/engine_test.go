@@ -441,3 +441,16 @@ func TestTimeoutEvidenceClaimIsTruthful(t *testing.T) {
 		}
 	}
 }
+
+func TestEffectiveMaxRetriesHonorsTaskOverride(t *testing.T) {
+	e := Engine{Cfg: DefaultConfig()} // MaxRetries 2
+	if got := e.effectiveMaxRetries(core.Task{MaxRetries: 5}); got != 5 {
+		t.Fatalf("task override ignored: got %d want 5", got)
+	}
+	if got := e.effectiveMaxRetries(core.Task{MaxRetries: 0}); got != 2 {
+		t.Fatalf("zero task retries must fall back to config: got %d", got)
+	}
+	if got := e.effectiveMaxRetries(core.Task{MaxRetries: 1}); got != 1 {
+		t.Fatalf("per-task retry budget must win over config: got %d", got)
+	}
+}
