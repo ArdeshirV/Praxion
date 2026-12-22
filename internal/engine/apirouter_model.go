@@ -187,10 +187,17 @@ func (e Engine) runModelTaskViaAPIRouter(ctx context.Context, t core.Task, proje
 		obs.CostUSD, obs.CostReported = res.Cost, res.UsageReported
 		obs.EvidenceID = execID
 		_ = router.RecordExecution(projectID, obs)
+		// Project budget actual cost: provider-reported cost when available;
+		// conservative estimate when the provider omitted usage, so an
+		// unreported call cannot silently look free in the spent ledger.
+		actualSpend := res.Cost
+		if !res.UsageReported {
+			actualSpend = endpointEstimate(ep, req.EstimateTokens)
+		}
 		if budgeted {
-			_ = e.Store.ReconcileBudget(projectID, reserved, res.Cost)
-		} else if res.Cost > 0 {
-			_ = e.Store.RecordProjectSpend(projectID, res.Cost)
+			_ = e.Store.ReconcileBudget(projectID, reserved, actualSpend)
+		} else if actualSpend > 0 {
+			_ = e.Store.RecordProjectSpend(projectID, actualSpend)
 		}
 		var reconcileNote string
 		if paid {

@@ -411,3 +411,38 @@ func TestPaidCredentialMissingReleasesReservation(t *testing.T) {
 		t.Fatalf("reservation state=%+v", res)
 	}
 }
+
+func TestAPIRouterUnknownUsageChargesConservativeBudgetEstimate(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"choices":[{"message":{"content":"ok"}}]}`)
+	}))
+	defer srv.Close()
+	cfg := `{"schema_version":1,"endpoints":[{"id":"ep-free","provider":"prov","base_url":"SERVER0/v1","model":"m","billing":"FREE","capabilities":["code"],"context_window":32000,"cost_per_1k_in":1,"cost_per_1k_out":1}]}`
+	e, p, _ := apiRouterEngine(t, cfg, []*httptest.Server{srv})
+	if err := e.Store.Update("BudgetSet", func(st *core.State) error {
+		pr := st.Projects[p]
+		pr.BudgetUSD = 10
+		st.Projects[p] = pr
+		st.Tasks["t"] = core.Task{ID: "t", ProjectID: p, State: "READY", Mode: "model", Model: "auto", Prompt: "x",
+			Capabilities: []string{"code"}, Category: "code_generation", Workspace: t.TempDir(), MaxRetries: 1, TimeoutSeconds: 60, Risk: "R1",
+			ExpectedTokens: 1000}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	reports, err := e.RunOnce(context.Background(), p, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reports) != 1 || reports[0].Outcome != "COMPLETED" {
+		t.Fatalf("reports=%+v", reports)
+	}
+	_, spent, reserved, err := e.Store.ProjectBudget(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if spent <= 0 || reserved != 0 {
+		t.Fatalf("unknown-usage call must be charged conservatively and reservation released: spent=%v reserved=%v", spent, reserved)
+	}
+}

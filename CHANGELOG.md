@@ -1,5 +1,16 @@
 # 📜 Changelog
 
+## 0.22.44 — 2026-12-22
+
+### Fixed — project budget honesty for unknown provider usage
+- API-router model tasks charge the conservative estimate into the project
+  budget ledger (`spent_usd`) when the provider omits usage instead of
+  borrowing `0` (which made an unreported call look free); reservation is
+  still released/reconciled correctly. Reported usage continues to charge the
+  measured cost.
+- Test `TestAPIRouterUnknownUsageChargesConservativeBudgetEstimate`.
+
+
 ## 0.22.43 — 2026-12-22
 
 ### Added — authorization audit and overrun enforcement

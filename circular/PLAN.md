@@ -73,6 +73,7 @@ Baseline evidence: `go build ./...` PASS, `go vet ./...` PASS,
 | EVIDENCE-1 | Legacy model-task evidence distinguishes provider-reported cost from unreported usage (`cost_usd=unknown`) | P2 | VERIFIED | engine suite PASS |
 | FINANCIAL-3 | Exactly-once reconciliation under concurrent finalizers (conditional state transition); reconciliation failure after a successful call is recorded, never repeated | P0 | VERIFIED | `TestConcurrentFinalizeAccountsExactlyOnce` (count=3); full suite PASS |
 | FINANCIAL-4 | Authorization ceiling change audit trail (`authorization_events`) and overrun detection blocking further paid reservations | P0 | VERIFIED | `TestAuthorizationChangeIsAuditedAndOverrunSurfaced`; full suite PASS |
+| FINANCIAL-5 | Project budget ledger charges a conservative estimate for unknown-usage model calls (never zero) while preserving reservation reconciliation | P0 | VERIFIED | `TestAPIRouterUnknownUsageChargesConservativeBudgetEstimate`; full suite PASS |
 | DOC-1 | Docs synchronized with implementation (EN + FA README, CHANGELOG, governance, runbook) | P2 | VERIFIED | updated after review (R-14) |
 | PLAT-1 | Linux runtime acceptance | P1 | VERIFIED | full Go test suite on linux/amd64 |
 | PLAT-2 | Windows/macOS runtime acceptance | P3 | NOT_TESTED | cross-compile only (`make dist`) — environment unavailable |
@@ -107,7 +108,7 @@ Status legend: NOT_STARTED / IN_PROGRESS / IMPLEMENTED / VERIFIED.
 
 ## 🏁 Final state
 
-- Version: 0.22.43
+- Version: 0.22.44
 - Git: milestone commits on main `1f94ed3`, `9740fa9`; no push performed
 - Build: `go build ./...` PASS; `go vet ./...` PASS
 - Tests: `go test ./... -count=1` PASS; `-race` PASS
