@@ -446,3 +446,58 @@ func TestAPIRouterUnknownUsageChargesConservativeBudgetEstimate(t *testing.T) {
 		t.Fatalf("unknown-usage call must be charged conservatively and reservation released: spent=%v reserved=%v", spent, reserved)
 	}
 }
+
+func TestCrashRecoveryReconcilesPaidReservationConservatively(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"choices":[{"message":{"content":"ok"}}],"usage":{"prompt_tokens":10,"completion_tokens":5}}`)
+	}))
+	defer srv.Close()
+	cfg := `{"schema_version":1,"endpoints":[{"id":"ep-paid","provider":"prov","base_url":"SERVER0/v1","model":"m","billing":"PAID","capabilities":["code"],"context_window":32000,"cost_per_1k_in":1,"cost_per_1k_out":1}]}`
+	e, p, r := apiRouterEngine(t, cfg, []*httptest.Server{srv})
+	if _, err := r.PaidAuth.AuthorizePaid(apirouter.PaidAuthorization{ProjectID: p, TaskID: "t", EndpointID: "ep-paid", MaxCostUSD: 2, MaxTokens: 5000}); err != nil {
+		t.Fatal(err)
+	}
+	// A paid attempt was reserved and dispatched, then the executor died.
+	res, err := r.PaidAuth.ReserveAttempt(p, "t", "exec-dead", "ep-paid", 0, 500, 500, 1.0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.PaidAuth.MarkReservationDispatched(res.ID); err != nil {
+		t.Fatal(err)
+	}
+	host, _ := os.Hostname()
+	if err := e.Store.Update("DeadExecutor", func(st *core.State) error {
+		st.Tasks["t"] = core.Task{ID: "t", ProjectID: p, State: "RUNNING", Mode: "model", Model: "auto", Prompt: "x",
+			Capabilities: []string{"code"}, Workspace: t.TempDir(), MaxRetries: 2, TimeoutSeconds: 60, Risk: "R1",
+			Host: host, Pid: 999999}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Store.SaveExecution(&core.Execution{ID: "exec-dead", ProjectID: p, TaskID: "t", Status: "RUNNING",
+		Command: []string{"model", "auto"}}); err != nil {
+		t.Fatal(err)
+	}
+	requeued, _, err := e.Recover(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(requeued) == 0 {
+		t.Fatalf("dead RUNNING task not recovered: %+v", requeued)
+	}
+	list, err := r.PaidAuth.ListReservations(p, "t")
+	if err != nil || len(list) != 1 || list[0].State != apirouter.ResOutcomeUnknown {
+		t.Fatalf("interrupted paid reservation must become OUTCOME_UNKNOWN: %+v err=%v", list, err)
+	}
+	auth, err := r.PaidAuth.GetAuthorization(p, "t", "ep-paid")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if auth.EstimatedCostUSD < 0.999 || auth.UsedCostUSD != 0 {
+		t.Fatalf("conservative estimate must stay consumed after crash: %+v", auth)
+	}
+	if auth.RemainingCost() > 1.001 {
+		t.Fatalf("remaining ceiling must account for the interrupted estimate: %v", auth.RemainingCost())
+	}
+}

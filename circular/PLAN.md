@@ -78,6 +78,7 @@ Baseline evidence: `go build ./...` PASS, `go vet ./...` PASS,
 | SECURITY-1 | `praxion serve` refuses non-loopback listen addresses without `PRAXION_API_TOKEN` | P0 | VERIFIED | `TestValidateListenAddr`; full suite PASS |
 | OPS-1 | Capability reporting updated with router operations and explicit non-implemented list; live free-endpoint end-to-end verification repeated at 0.22.47 | P2 | VERIFIED | live CLI run (E1) + API test suite PASS |
 | OBSERVABILITY-1 | Paid authorization inspection via CLI/REST with remaining ceilings and deterministic ordering | P2 | VERIFIED | `TestListAuthorizationsDeterministic`; full suite PASS |
+| RECOVERY-1 | Crash recovery reconciles dead-executor paid reservations to OUTCOME_UNKNOWN with conservative estimate retained and remaining ceiling reduced | P0 | VERIFIED | `TestCrashRecoveryReconcilesPaidReservationConservatively`; full suite PASS |
 | DOC-1 | Docs synchronized with implementation (EN + FA README, CHANGELOG, governance, runbook) | P2 | VERIFIED | updated after review (R-14) |
 | PLAT-1 | Linux runtime acceptance | P1 | VERIFIED | full Go test suite on linux/amd64 |
 | PLAT-2 | Windows/macOS runtime acceptance | P3 | NOT_TESTED | cross-compile only (`make dist`) — environment unavailable |
@@ -112,7 +113,7 @@ Status legend: NOT_STARTED / IN_PROGRESS / IMPLEMENTED / VERIFIED.
 
 ## 🏁 Final state
 
-- Version: 0.22.48
+- Version: 0.22.49
 - Git: milestone commits on main `1f94ed3`, `9740fa9`; no push performed
 - Build: `go build ./...` PASS; `go vet ./...` PASS
 - Tests: `go test ./... -count=1` PASS; `-race` PASS

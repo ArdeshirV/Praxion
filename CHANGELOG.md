@@ -1,5 +1,15 @@
 # 📜 Changelog
 
+## 0.22.49 — 2026-12-22
+
+### Verified — crash recovery and paid reservation continuity
+- `praxion recover` on a dead executor with an outstanding paid reservation
+  marks the reservation `OUTCOME_UNKNOWN`, keeps the conservative estimate
+  consumed, and reduces the remaining authorized ceiling accordingly; the
+  logical Task is requeued without repeating completed work.
+- Test `TestCrashRecoveryReconcilesPaidReservationConservatively`.
+
+
 ## 0.22.48 — 2026-12-22
 
 ### Added — paid authorization inspection interface
