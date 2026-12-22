@@ -56,7 +56,11 @@ func (e Engine) DiscoverAndPersist(ctx context.Context, projectID, modelName str
 	if err != nil {
 		return nil, models.ChatResult{}, err
 	}
-	_ = e.Store.RecordProjectSpend(projectID, chatRes.Cost)
+	spend := chatRes.Cost
+	if !chatRes.UsageReported {
+		spend = e.estimateModelCost(modelName, projectContext+observations+projectContext)
+	}
+	_ = e.Store.RecordProjectSpend(projectID, spend)
 	valid := make([]discovery.DiscoveryItem, 0, len(items))
 	for _, item := range items {
 		item.ProjectID = projectID
@@ -172,7 +176,11 @@ func (e Engine) PrioritizeBacklog(ctx context.Context, projectID, modelName stri
 	if err != nil {
 		return nil, models.ChatResult{}, err
 	}
-	_ = e.Store.RecordProjectSpend(projectID, chatRes.Cost)
+	spend := chatRes.Cost
+	if !chatRes.UsageReported {
+		spend = e.estimateModelCost(modelName, p.Objective+strings.Join(constraints, " "))
+	}
+	_ = e.Store.RecordProjectSpend(projectID, spend)
 
 	// Apply priorities to backlog items. Model output is untrusted: priorities
 	// are clamped to the valid 1..1000 range and results naming unknown items
@@ -260,7 +268,11 @@ func (e Engine) DecomposeBacklogItem(ctx context.Context, projectID, modelName, 
 	if err != nil {
 		return discovery.DecompositionRecommendation{}, models.ChatResult{}, err
 	}
-	_ = e.Store.RecordProjectSpend(projectID, chatRes.Cost)
+	spend := chatRes.Cost
+	if !chatRes.UsageReported {
+		spend = e.estimateModelCost(modelName, projectContext+discItem.Title+discItem.Description)
+	}
+	_ = e.Store.RecordProjectSpend(projectID, spend)
 
 	// Validate the model recommendation before it can become authoritative
 	// state: dependencies must reference proposed subprojects, no duplicates,

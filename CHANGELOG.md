@@ -1,5 +1,14 @@
 # 📜 Changelog
 
+## 0.22.45 — 2026-12-22
+
+### Fixed — legacy model spending honesty
+- Legacy model tasks, autofix proposals, discovery, prioritization and
+  decomposition now charge a conservative cost estimate to the project budget
+  ledger when the provider omits usage, instead of recording `0`. Reported
+  usage still charges the measured cost; normal ledger behavior is unchanged.
+
+
 ## 0.22.44 — 2026-12-22
 
 ### Fixed — project budget honesty for unknown provider usage

@@ -88,10 +88,14 @@ func (e Engine) runAutoFixTask(ctx context.Context, t core.Task, projectID strin
 		}
 		return core.Evidence{}, fmt.Errorf("fix proposal failed: %w", err)
 	}
+	autofixSpend := chatRes.Cost
+	if !chatRes.UsageReported {
+		autofixSpend = e.estimateModelCost(t.Model, t.Prompt)
+	}
 	if budgeted {
-		_ = e.Store.ReconcileBudget(projectID, reserved, chatRes.Cost)
+		_ = e.Store.ReconcileBudget(projectID, reserved, autofixSpend)
 	} else {
-		_ = e.Store.RecordProjectSpend(projectID, chatRes.Cost)
+		_ = e.Store.RecordProjectSpend(projectID, autofixSpend)
 	}
 	edits := make([]fixer.Edit, 0, len(prop.Edits))
 	for _, ed := range prop.Edits {

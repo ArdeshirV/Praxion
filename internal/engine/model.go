@@ -95,7 +95,13 @@ func (e Engine) runModelTask(ctx context.Context, t core.Task, projectID, execID
 	if err != nil {
 		return core.Evidence{}, err
 	}
-	reconcile(res.Cost)
+	// Charge measured cost when reported; a conservative estimate otherwise, so
+	// an unreported call cannot silently look free in the budget ledger.
+	spend := res.Cost
+	if !res.UsageReported {
+		spend = e.estimateModelCost(usedModel, plan.Full)
+	}
+	reconcile(spend)
 	released = true
 	rel := t.OutputPath
 	if rel == "" {
