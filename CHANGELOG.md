@@ -1,5 +1,13 @@
 # 📜 Changelog
 
+## 0.22.41 — 2026-12-22
+
+### Fixed — evidence cost honesty in the legacy model path
+- Non-API-router model task evidence now reports `cost_usd=unknown (provider
+  did not report usage)` when the provider omitted the usage block, matching
+  the API-router evidence path instead of omitting cost information.
+
+
 ## 0.22.40 — 2026-12-22
 
 ### Fixed — pre-dispatch reservation classification

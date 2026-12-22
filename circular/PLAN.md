@@ -70,6 +70,7 @@ Baseline evidence: `go build ./...` PASS, `go vet ./...` PASS,
 | ROUTER-AUDIT-1 | Decision audit persistence hardening (append-only random IDs, bounded queries, identity fields, no sensitive payload) and paid estimated-vs-reported accounting with additive migration | P0 | VERIFIED | `TestDecisionAuditTrailPersistentBoundedAndRedacted`, `TestPaidUnknownUsageCountsEstimateAgainstCeiling`; full suite PASS |
 | FINANCIAL-1 | Durable per-attempt paid reservations with atomic pre-dispatch reservation, idempotent reconciliation, conservative unknown-usage accounting, crash-recovery reconciliation, authorized-paid-failover enforcement, CLI/REST inspection | P0 | VERIFIED | `TestReservationLifecycleAndIdempotency`, `TestReservationUnknownUsageAndPreDispatchRelease`, `TestConcurrentReservationsCannotExceedAuthorization`, `TestInterruptedReservationReconcilesConservative`, `TestPaidFailoverRequiresOwnAuthorization`; full suite PASS |
 | FINANCIAL-2 | Pre-dispatch failure classification for paid reservations (only proven never-sent failures release estimates), unified reservation schema opener | P0 | VERIFIED | `TestPaidCredentialMissingReleasesReservation`; full suite PASS |
+| EVIDENCE-1 | Legacy model-task evidence distinguishes provider-reported cost from unreported usage (`cost_usd=unknown`) | P2 | VERIFIED | engine suite PASS |
 | DOC-1 | Docs synchronized with implementation (EN + FA README, CHANGELOG, governance, runbook) | P2 | VERIFIED | updated after review (R-14) |
 | PLAT-1 | Linux runtime acceptance | P1 | VERIFIED | full Go test suite on linux/amd64 |
 | PLAT-2 | Windows/macOS runtime acceptance | P3 | NOT_TESTED | cross-compile only (`make dist`) — environment unavailable |
@@ -104,7 +105,7 @@ Status legend: NOT_STARTED / IN_PROGRESS / IMPLEMENTED / VERIFIED.
 
 ## 🏁 Final state
 
-- Version: 0.22.40
+- Version: 0.22.41
 - Git: milestone commits on main `1f94ed3`, `9740fa9`; no push performed
 - Build: `go build ./...` PASS; `go vet ./...` PASS
 - Tests: `go test ./... -count=1` PASS; `-race` PASS

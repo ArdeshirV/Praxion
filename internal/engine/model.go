@@ -124,13 +124,22 @@ func (e Engine) runModelTask(ctx context.Context, t core.Task, projectID, execID
 		Classification: "INFERRED",
 		Output:         res.Content,
 		ExitCode:       0,
-		Environment:    fmt.Sprintf("model=%s latency_ms=%d", usedModel, res.LatencyMillis),
+		Environment:    fmt.Sprintf("model=%s latency_ms=%d%s", usedModel, res.LatencyMillis, legacyCostNote(res)),
 		Limitations: fmt.Sprintf("model-generated content (E5) — not independently verified unless a verify command passes; model_requested=%s model_used=%s tokens=%d%s%s%s",
 			t.Model, usedModel, res.PromptTokens+res.CompletionTokens, cacheNote(res, plan), skillNote(injectedSkills), fallbackNote),
 		CostUSD: res.Cost,
 		Tokens:  res.PromptTokens + res.CompletionTokens,
 		At:      time.Now().UTC(),
 	}, nil
+}
+
+// legacyCostNote distinguishes provider-reported cost from an unreported
+// usage block in the non-API-router model path (never fabricate a zero cost).
+func legacyCostNote(res models.ChatResult) string {
+	if res.UsageReported {
+		return fmt.Sprintf(" cost_usd=%.6f", res.Cost)
+	}
+	return " cost_usd=unknown (provider did not report usage)"
 }
 
 // ensureInsideWorkspace resolves symlinks of root and dir and reports an
