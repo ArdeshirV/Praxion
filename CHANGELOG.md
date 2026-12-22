@@ -1,5 +1,17 @@
 # 📜 Changelog
 
+## 0.22.54 — 2026-12-22
+
+### Fixed — failed task outcomes feed endpoint experience
+- Failed attempts whose result did not satisfy acceptance (verification
+  failure, output limit, truncation, context exhaustion, malformed/no-choices
+  result) now record `task_success=false` on the endpoint observation, while
+  HTTP-level/provider transport faults keep `task_success` unset and HTTP
+  status recorded separately. This closes the gap where verify failures never
+  degraded an endpoint's routing statistics.
+- Test `TestAPIRouterVerifyFailureRecordsFailedTaskOutcome`.
+
+
 ## 0.22.53 — 2026-12-22
 
 ### Fixed — conservative budget accounting for failed dispatched paid calls

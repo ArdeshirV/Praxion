@@ -21,6 +21,14 @@ import (
 //     exact recovery requirement recorded (credential/config/provider/recovery),
 //     resumable once the blocker is resolved.
 func (e Engine) recoverFailedAttempt(projectID, taskID string, ev core.Evidence, attemptKind string, attemptRetryAfter int, partial string, execID string) TaskReport {
+	// Attribute the failed attempt to the endpoint that produced it when the
+	// API router recorded an observation for this execution. HTTP-level
+	// failures keep task_success unset (not every 5xx proves a task failure),
+	// but an attempt that ran and produced a result failing acceptance is a
+	// genuine task-level failure observation.
+	if e.APIRouter != nil && taskSuccessShouldBeFalse(attemptKind) {
+		e.APIRouter.RecordOutcome(execID, false, false, 0, "task-outcome-failed")
+	}
 	kind := attemptKind
 	ra := attemptRetryAfter
 	var cont *core.Continuation
@@ -190,4 +198,15 @@ func (e Engine) taskByID(taskID string) (*core.Task, error) {
 		return nil, fmt.Errorf("task %s not found", taskID)
 	}
 	return &t, nil
+}
+
+// taskSuccessShouldBeFalse reports whether the failure kind represents an
+// executed attempt whose result failed acceptance (not a transport/provider
+// fault where the task outcome is unestablished).
+func taskSuccessShouldBeFalse(kind string) bool {
+	switch kind {
+	case "", string(models.KindOutputLimit), string(models.KindTruncated), string(models.KindContextExhausted), string(models.KindMalformed), string(models.KindNoChoices):
+		return true
+	}
+	return false
 }

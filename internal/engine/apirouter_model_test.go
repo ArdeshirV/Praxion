@@ -533,3 +533,36 @@ func TestFailedDispatchedAPICallChargesConservativeBudgetEstimate(t *testing.T) 
 		t.Fatalf("ambiguous dispatched failure must be charged conservatively and release reservation: spent=%v reserved=%v", spent, reserved)
 	}
 }
+
+func TestAPIRouterVerifyFailureRecordsFailedTaskOutcome(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"choices":[{"message":{"content":"ok"}}],"usage":{"prompt_tokens":10,"completion_tokens":5}}`)
+	}))
+	defer srv.Close()
+	cfg := `{"schema_version":1,"endpoints":[{"id":"ep-free","provider":"prov","base_url":"SERVER0/v1","model":"m","billing":"FREE","capabilities":["code"],"context_window":32000}]}`
+	e, p, r := apiRouterEngine(t, cfg, []*httptest.Server{srv})
+	if err := e.Store.Update("TaskCreated", func(st *core.State) error {
+		st.Tasks["t"] = core.Task{ID: "t", ProjectID: p, State: "READY", Mode: "model", Model: "auto", Prompt: "x",
+			Capabilities: []string{"code"}, Category: "code_generation", Workspace: t.TempDir(), MaxRetries: 0, TimeoutSeconds: 60, Risk: "R1",
+			Verify: []string{"sh", "-c", "exit 7"}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.RunOnce(context.Background(), p, false); err != nil {
+		t.Fatal(err)
+	}
+	obs, _ := r.ProjectExp.List("project", "ep-free", "", p)
+	if len(obs) == 0 {
+		t.Fatal("no observations recorded")
+	}
+	for _, o := range obs {
+		if o.TaskSuccess == nil || *o.TaskSuccess {
+			t.Fatalf("verification failure must be recorded as a failed task outcome: %+v", o)
+		}
+		if !o.HTTPOK {
+			t.Fatalf("HTTP success must stay recorded separately from task failure: %+v", o)
+		}
+	}
+}
