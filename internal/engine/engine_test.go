@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -365,5 +366,78 @@ func TestEngineUsesHarnessAdapter(t *testing.T) {
 	st, _, _ := e.Store.Load()
 	if ev := st.Evidence[reports[0].Evidence]; ev.Output != "fake-output" || ev.Level != "E2" {
 		t.Fatalf("evidence must record what the adapter actually returned: %+v", ev)
+	}
+}
+
+func TestConfigValidate(t *testing.T) {
+	if err := DefaultConfig().Validate(); err != nil {
+		t.Fatalf("default config must validate: %v", err)
+	}
+	bad := []Config{
+		{Parallelism: -1, NoProgressThreshold: 1},
+		{Parallelism: 1, NoProgressThreshold: 0},
+		{Parallelism: 1, NoProgressThreshold: 1, MaxRetries: -1},
+		{Parallelism: 1, NoProgressThreshold: 1, MaxCostUSD: -1},
+		{Parallelism: 1, NoProgressThreshold: 1, WorkerStaleAfter: "nope"},
+		{Parallelism: 1, NoProgressThreshold: 1, WorkerStaleAfter: "-5m"},
+	}
+	for i, c := range bad {
+		if err := c.Validate(); err == nil {
+			t.Fatalf("case %d should be invalid: %+v", i, c)
+		}
+	}
+}
+
+func TestValidTaskMode(t *testing.T) {
+	for _, m := range []string{"", "process", "model", "autofix"} {
+		if !ValidTaskMode(m) {
+			t.Fatalf("mode %q must be valid", m)
+		}
+	}
+	if ValidTaskMode("bogus") {
+		t.Fatal("bogus mode must be invalid")
+	}
+}
+
+func TestCircularRootDerivation(t *testing.T) {
+	root := t.TempDir()
+	e1 := Engine{Store: core.Store{Path: filepath.Join(root, ".praxion", "praxion.db")}}
+	if got := e1.CircularRoot(); got != root {
+		t.Fatalf("workspace store root=%q want %q", got, root)
+	}
+	e2 := Engine{Store: core.Store{Path: filepath.Join(root, "praxion.db")}}
+	if got := e2.CircularRoot(); got != root {
+		t.Fatalf("standalone store root=%q want %q (must not escape to parent)", got, root)
+	}
+}
+
+func TestTimeoutEvidenceClaimIsTruthful(t *testing.T) {
+	e, p := newEngine(t)
+	e.Cfg.MaxRetries = 0
+	err := e.Store.Update("TaskTimeout", func(st *core.State) error {
+		st.Tasks["t_to"] = core.Task{ID: "t_to", ProjectID: p, State: "READY", MaxRetries: 0,
+			Command: []string{"sh", "-c", "sleep 5"}, Workspace: t.TempDir(), TimeoutSeconds: 1}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reports, err := e.RunOnce(context.Background(), p, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reports) != 1 || (reports[0].Outcome != "WAITING" && reports[0].Outcome != "BLOCKED") {
+		t.Fatalf("reports=%+v", reports)
+	}
+	st, _, _ := e.Store.Load()
+	for _, ev := range st.Evidence {
+		if ev.TaskID == "t_to" {
+			if strings.HasPrefix(ev.Claim, "Task command exited with status 0") {
+				t.Fatalf("timeout evidence falsely claims exit 0: %+v", ev)
+			}
+			if ev.Outcome != "FAIL" {
+				t.Fatalf("timeout outcome=%s", ev.Outcome)
+			}
+		}
 	}
 }

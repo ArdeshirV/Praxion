@@ -499,3 +499,302 @@ func TestInspectWorkspaceEndpoint(t *testing.T) {
 		t.Fatalf("missing report: %v", out)
 	}
 }
+
+func TestCreateTaskRejectsSelfApprovalAndInvalidRisk(t *testing.T) {
+	_, ts := newServer(t)
+	pid := mustProject(t, ts)
+	// Client-supplied approved_digest must be ignored: R2 stays gated.
+	resp, out := do(t, ts, "POST", "/tasks", map[string]any{
+		"project_id": pid, "title": "sneaky", "command": []string{"sh", "-c", "exit 0"},
+		"risk": "R2", "state": "READY", "approved_digest": "forged",
+	})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create: %d %v", resp.StatusCode, out)
+	}
+	if out["approved_digest"] != "" {
+		t.Fatalf("approved_digest must be cleared: %v", out["approved_digest"])
+	}
+	_, plan := do(t, ts, "GET", "/projects/"+pid+"/plan", nil)
+	if len(plan["executable"].([]any)) != 0 {
+		t.Fatal("forged approval must not make R2 executable")
+	}
+	// Invalid risk rejected.
+	resp, _ = do(t, ts, "POST", "/tasks", map[string]any{
+		"project_id": pid, "title": "badrisk", "command": []string{"true"}, "risk": "HIGH",
+	})
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("invalid risk must 400, got %d", resp.StatusCode)
+	}
+}
+
+func TestMalformedApprovalBodyIsRejected(t *testing.T) {
+	_, ts := newServer(t)
+	pid := mustProject(t, ts)
+	_, out := do(t, ts, "POST", "/tasks", map[string]any{
+		"project_id": pid, "title": "r2", "command": []string{"sh", "-c", "exit 0"}, "risk": "R2", "state": "READY",
+	})
+	id := out["id"].(string)
+	req, _ := http.NewRequest("POST", ts.URL+"/tasks/"+id+"/approve", strings.NewReader("{bad json"))
+	resp, err := ts.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("malformed approval body must 400, got %d", resp.StatusCode)
+	}
+	_, plan := do(t, ts, "GET", "/projects/"+pid+"/plan", nil)
+	if len(plan["executable"].([]any)) != 0 {
+		t.Fatal("malformed request must not approve")
+	}
+}
+
+func TestBacklogPUTIsPartialUpdate(t *testing.T) {
+	_, ts := newServer(t)
+	pid := mustProject(t, ts)
+	resp, out := do(t, ts, "POST", "/projects/"+pid+"/backlog", map[string]any{
+		"title": "keep me", "priority": 5, "state": "BACKLOG", "risk": "R2",
+		"description": "original", "task_id": "task_x", "problem_id": "prb_x",
+	})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create: %d %v", resp.StatusCode, out)
+	}
+	id := out["id"].(string)
+	if out["task_id"] != nil && out["task_id"] != "" {
+		t.Fatalf("client-supplied task_id must be cleared on create: %v", out["task_id"])
+	}
+	resp, out = do(t, ts, "PUT", "/projects/"+pid+"/backlog/"+id, map[string]any{"priority": 1})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("update: %d %v", resp.StatusCode, out)
+	}
+	if out["priority"].(float64) != 1 || out["title"] != "keep me" || out["description"] != "original" {
+		t.Fatalf("partial update clobbered fields: %v", out)
+	}
+	resp, _ = do(t, ts, "PUT", "/projects/"+pid, map[string]any{"budget_usd": -1})
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("negative budget must 400, got %d", resp.StatusCode)
+	}
+}
+
+func TestApprovalDecisionValidation(t *testing.T) {
+	_, ts := newServer(t)
+	pid := mustProject(t, ts)
+	_, out := do(t, ts, "POST", "/tasks", map[string]any{
+		"project_id": pid, "title": "r2", "command": []string{"sh", "-c", "exit 0"}, "risk": "R2", "state": "READY",
+	})
+	id := out["id"].(string)
+	resp, _ := do(t, ts, "POST", "/tasks/"+id+"/approve", map[string]string{"decision": "maybe"})
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("invalid decision must 400, got %d", resp.StatusCode)
+	}
+	_, plan := do(t, ts, "GET", "/projects/"+pid+"/plan", nil)
+	if len(plan["executable"].([]any)) != 0 {
+		t.Fatal("invalid decision must not approve")
+	}
+}
+
+func TestCreateTaskRejectsUnknownMode(t *testing.T) {
+	_, ts := newServer(t)
+	pid := mustProject(t, ts)
+	resp, _ := do(t, ts, "POST", "/tasks", map[string]any{
+		"project_id": pid, "title": "badmode", "mode": "telepathy", "command": []string{"true"},
+	})
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("invalid mode must 400, got %d", resp.StatusCode)
+	}
+}
+
+func TestCreateProjectValidatesWorkspaceAndEvidenceTask(t *testing.T) {
+	_, ts := newServer(t)
+	resp, _ := do(t, ts, "POST", "/projects", map[string]any{"name": "badws", "workspace": "/no/such/dir/xyz"})
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("nonexistent workspace must 400, got %d", resp.StatusCode)
+	}
+	_, out := do(t, ts, "POST", "/projects", map[string]any{"name": "evp"})
+	pid := out["id"].(string)
+	resp, _ = do(t, ts, "POST", "/evidence", map[string]any{
+		"project_id": pid, "task_id": "task_missing", "claim": "manual", "level": "E1", "outcome": "PASS",
+	})
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("evidence for foreign/missing task must 400, got %d", resp.StatusCode)
+	}
+}
+
+func TestTaskEvidenceWorkerInputValidation(t *testing.T) {
+	_, ts := newServer(t)
+	pid := mustProject(t, ts)
+	// invalid initial task state
+	resp, _ := do(t, ts, "POST", "/tasks", map[string]any{
+		"project_id": pid, "title": "s", "command": []string{"true"}, "state": "COMPLETED",
+	})
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("invalid initial state must 400, got %d", resp.StatusCode)
+	}
+	// negative timeout/retries
+	resp, _ = do(t, ts, "POST", "/tasks", map[string]any{"project_id": pid, "title": "t", "command": []string{"true"}, "timeout_seconds": -5})
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("negative timeout must 400, got %d", resp.StatusCode)
+	}
+	// invalid evidence classification
+	resp, _ = do(t, ts, "POST", "/evidence", map[string]any{
+		"project_id": pid, "claim": "c", "level": "E1", "outcome": "PASS", "classification": "MAYBE",
+	})
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("invalid classification must 400, got %d", resp.StatusCode)
+	}
+	// invalid worker status / negative load
+	resp, _ = do(t, ts, "POST", "/workers", map[string]any{"name": "w", "status": "SLEEPING"})
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("invalid worker status must 400, got %d", resp.StatusCode)
+	}
+	resp, _ = do(t, ts, "POST", "/workers", map[string]any{"name": "w2", "max_load": -1})
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("negative max_load must 400, got %d", resp.StatusCode)
+	}
+}
+
+func TestListEndpointsDeterministicOrder(t *testing.T) {
+	_, ts := newServer(t)
+	pid := mustProject(t, ts)
+	for i := 0; i < 5; i++ {
+		req, _ := http.NewRequest("POST", ts.URL+"/projects/"+pid+"/subprojects", bytes.NewReader([]byte(`{"name":"s`+string(rune('a'+i))+`"}`)))
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := ts.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+	}
+	for round := 0; round < 5; round++ {
+		resp, err := ts.Client().Get(ts.URL + "/projects/" + pid + "/subprojects")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var arr []map[string]any
+		if err := json.NewDecoder(resp.Body).Decode(&arr); err != nil {
+			resp.Body.Close()
+			t.Fatalf("decode: %v", err)
+		}
+		resp.Body.Close()
+		if len(arr) != 5 {
+			t.Fatalf("expected 5 subprojects, got %d", len(arr))
+		}
+		for i := 1; i < len(arr); i++ {
+			if arr[i-1]["id"].(string) > arr[i]["id"].(string) {
+				t.Fatalf("subprojects not sorted: %v", arr)
+			}
+		}
+	}
+}
+
+func TestCreateSubprojectCannotAssertIntegration(t *testing.T) {
+	_, ts := newServer(t)
+	pid := mustProject(t, ts)
+	resp, out := do(t, ts, "POST", "/projects/"+pid+"/subprojects", map[string]any{
+		"name": "core", "integration": "INTEGRATED",
+	})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create: %d %v", resp.StatusCode, out)
+	}
+	if out["integration"] != "NOT_INTEGRATED" {
+		t.Fatalf("client must not assert integration: %v", out["integration"])
+	}
+	_, val := do(t, ts, "GET", "/projects/"+pid+"/validate", nil)
+	if val["ready_for_acceptance"] == true {
+		t.Fatal("project with no tasks must not be ready")
+	}
+}
+
+func TestRejectsTrailingJSONAndOversizedBody(t *testing.T) {
+	_, ts := newServer(t)
+	pid := mustProject(t, ts)
+	req, _ := http.NewRequest("POST", ts.URL+"/tasks", strings.NewReader(`{"project_id":"`+pid+`","title":"t","command":["true"]} {"extra":1}`))
+	resp, err := ts.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("trailing JSON must 400, got %d", resp.StatusCode)
+	}
+	big := strings.Repeat("a", 5*1024*1024)
+	req, _ = http.NewRequest("POST", ts.URL+"/tasks", strings.NewReader(`{"project_id":"`+pid+`","title":"`+big+`"}`))
+	resp, err = ts.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest && resp.StatusCode != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized body must be rejected, got %d", resp.StatusCode)
+	}
+}
+
+func TestWorkerRegistrationIgnoresClientLoad(t *testing.T) {
+	_, ts := newServer(t)
+	resp, out := do(t, ts, "POST", "/workers", map[string]any{
+		"name": "w", "current_load": 5, "max_load": 1,
+	})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create: %d %v", resp.StatusCode, out)
+	}
+	if out["current_load"].(float64) != 0 {
+		t.Fatalf("client-asserted current_load must be cleared: %v", out["current_load"])
+	}
+}
+
+func TestManualTaskCompletionRequiresVerifiedEvidence(t *testing.T) {
+	_, ts := newServer(t)
+	pid := mustProject(t, ts)
+	_, out := do(t, ts, "POST", "/tasks", map[string]any{
+		"project_id": pid, "title": "w", "command": []string{"true"}, "state": "READY",
+	})
+	id := out["id"].(string)
+	// Drive transitions READY -> ASSIGNED -> RUNNING -> REVIEW_REQUIRED
+	for _, to := range []string{"ASSIGNED", "RUNNING", "REVIEW_REQUIRED"} {
+		resp, body := do(t, ts, "POST", "/tasks/"+id+"/state", map[string]any{"to": to})
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("to %s: %d %v", to, resp.StatusCode, body)
+		}
+	}
+	resp, _ := do(t, ts, "POST", "/tasks/"+id+"/state", map[string]any{"to": "INTEGRATION_REQUIRED"})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("to INTEGRATION_REQUIRED: %d", resp.StatusCode)
+	}
+	resp, _ = do(t, ts, "POST", "/tasks/"+id+"/state", map[string]any{"to": "COMPLETED"})
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("COMPLETED without verified evidence must 400, got %d", resp.StatusCode)
+	}
+	resp, _ = do(t, ts, "POST", "/evidence", map[string]any{
+		"project_id": pid, "task_id": id, "claim": "manual ver", "level": "E2", "outcome": "PASS", "classification": "VERIFIED",
+	})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("evidence: %d", resp.StatusCode)
+	}
+	resp, body := do(t, ts, "POST", "/tasks/"+id+"/state", map[string]any{"to": "COMPLETED"})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("COMPLETED with verified evidence must succeed: %d %v", resp.StatusCode, body)
+	}
+}
+
+func TestWorkspaceInspectionRespectsMode(t *testing.T) {
+	_, ts := newServer(t)
+	pid := mustProject(t, ts)
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module x\n\ngo 1.24\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if resp, out := do(t, ts, "PUT", "/projects/"+pid, map[string]any{"workspace": dir}); resp.StatusCode != 200 {
+		t.Fatalf("update workspace: %d %v", resp.StatusCode, out)
+	}
+	if resp, _ := do(t, ts, "PUT", "/projects/"+pid+"/mode", map[string]string{"mode": "OBSERVE"}); resp.StatusCode != 200 {
+		t.Fatal("set observe mode")
+	}
+	resp, _ := do(t, ts, "POST", "/projects/"+pid+"/inspect", map[string]any{})
+	if resp.StatusCode != http.StatusConflict {
+		t.Fatalf("inspect must be refused in OBSERVE mode, got %d", resp.StatusCode)
+	}
+	resp, _ = do(t, ts, "POST", "/projects/"+pid+"/verify-workspace", map[string]any{})
+	if resp.StatusCode != http.StatusConflict {
+		t.Fatalf("verify-workspace must be refused in OBSERVE mode, got %d", resp.StatusCode)
+	}
+}

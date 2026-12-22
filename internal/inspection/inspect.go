@@ -163,7 +163,12 @@ func Inspect(root string, lim Limits) (Report, error) {
 			rep.Truncated = true
 			return filepath.SkipAll
 		}
-		scanMarkers(&rep, abs, rel, path, lim)
+		// Marker scanning targets product source code. Documentation and test
+		// fixtures mention marker words in prose/strings; scanning them floods
+		// the persistent problem inventory with non-defect findings.
+		if isSourceForMarkers(ext, name) {
+			scanMarkers(&rep, abs, rel, path, lim)
+		}
 		return nil
 	})
 	if err != nil {
@@ -182,6 +187,30 @@ func Inspect(root string, lim Limits) (Report, error) {
 	}
 	rep.Findings = deriveFindings(&rep)
 	return rep, nil
+}
+
+// isSourceForMarkers reports whether a file is executable source suitable for
+// TODO/FIXME marker scanning (documentation and tests are excluded).
+func isSourceForMarkers(ext, name string) bool {
+	lang, ok := langExt[ext]
+	if !ok {
+		return false
+	}
+	switch lang {
+	case "markdown", "json", "yaml", "toml", "xml", "html", "css":
+		return false
+	}
+	low := strings.ToLower(name)
+	if strings.HasSuffix(low, "_test.go") || strings.HasSuffix(low, ".test.go") ||
+		strings.HasSuffix(low, "_test.py") || strings.HasPrefix(low, "test_") {
+		return false
+	}
+	for _, seg := range strings.Split(strings.ToLower(filepath.ToSlash(name)), "/") {
+		if seg == "testdata" || seg == "tests" || seg == "__tests__" {
+			return false
+		}
+	}
+	return true
 }
 
 func isTextExt(ext, name string) bool {
@@ -234,12 +263,37 @@ func scanMarkers(rep *Report, abs, rel, path string, lim Limits) {
 			if isWordByte(before) || isWordByte(after) {
 				continue
 			}
+			// A marker is a TODO-style comment, not a word inside code/strings
+			// (e.g. the scanner's own marker list or prose in string literals).
+			if !markerInComment(text, idx) {
+				continue
+			}
 			if len(rep.Markers) >= lim.MaxMarkers {
 				return
 			}
 			rep.Markers = append(rep.Markers, Marker{Kind: kind, File: rel, Line: line, Text: strings.TrimSpace(text)})
 		}
 	}
+}
+
+// markerInComment reports whether the marker at idx lies after a comment
+// delimiter on the same line (//, /*, or # for hash-comment languages).
+func markerInComment(text string, idx int) bool {
+	prefix := text[:idx]
+	if i := strings.Index(prefix, "//"); i >= 0 {
+		return true
+	}
+	if i := strings.Index(prefix, "/*"); i >= 0 {
+		return true
+	}
+	if i := strings.Index(prefix, "#"); i >= 0 {
+		// '#' inside a quoted string is not a comment; require it to be first
+		// non-space character or preceded by whitespace.
+		if i == 0 || prefix[i-1] == ' ' || prefix[i-1] == '\t' {
+			return true
+		}
+	}
+	return false
 }
 
 func isWordByte(b byte) bool {
@@ -379,7 +433,7 @@ func ContextFiles(root string, maxFiles int, maxBytes int) (map[string]string, b
 			return nil
 		}
 		name := d.Name()
-		if secretNames[name] {
+		if secretNames[name] || (strings.HasPrefix(name, ".env.") && name != ".env.example") {
 			return nil
 		}
 		ext := strings.ToLower(filepath.Ext(name))

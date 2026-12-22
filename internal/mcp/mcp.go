@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"sort"
 	"sync"
 
 	"praxion/internal/core"
@@ -203,6 +204,7 @@ func (s *Server) run(name, projectRef string, limit int) (string, error) {
 		for _, p := range st.Projects {
 			out = append(out, p)
 		}
+		sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 		return toJSON(out)
 	case "praxion_project_status":
 		st, err := load()
@@ -247,6 +249,7 @@ func (s *Server) run(name, projectRef string, limit int) (string, error) {
 				out = append(out, t)
 			}
 		}
+		sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 		return toJSON(out)
 	case "praxion_plan":
 		st, err := load()
@@ -291,6 +294,7 @@ func (s *Server) run(name, projectRef string, limit int) (string, error) {
 				out = append(out, ev)
 			}
 		}
+		sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 		return toJSON(out)
 	case "praxion_problem_list":
 		st, err := load()

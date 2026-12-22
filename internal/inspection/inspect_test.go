@@ -50,3 +50,47 @@ func TestInspectFindsBuildFilesMarkersAndSecretsSkipped(t *testing.T) {
 		t.Fatalf("expected no-tests finding: %+v", rep.Findings)
 	}
 }
+
+func TestMarkerScanSkipsDocsAndTests(t *testing.T) {
+	root := t.TempDir()
+	files := map[string]string{
+		"go.mod":       "module demo\n\ngo 1.24\n",
+		"main.go":      "package main\n// TODO: real source marker\nfunc main() {}\n",
+		"main_test.go": "package main\n// TODO: test fixture marker\n",
+		"CHANGELOG.md": "TODO in release prose\n",
+		"config.yaml":  "# TODO in config prose\n",
+	}
+	for name, body := range files {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rep, err := Inspect(root, DefaultLimits())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Markers) != 1 || rep.Markers[0].File != "main.go" {
+		t.Fatalf("markers=%v (only product source markers expected)", rep.Markers)
+	}
+}
+
+func TestMarkerMustBeInComment(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module demo\n\ngo 1.24\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	body := "package demo\n" +
+		"var kinds = []string{\"TODO\", \"FIXME\"}\n" +
+		"// TODO: real comment marker\n" +
+		"var s = \"FIXME inside string\"\n"
+	if err := os.WriteFile(filepath.Join(root, "a.go"), []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rep, err := Inspect(root, DefaultLimits())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Markers) != 1 || rep.Markers[0].Kind != "TODO" {
+		t.Fatalf("only comment markers should be reported: %+v", rep.Markers)
+	}
+}

@@ -226,9 +226,8 @@ func reconcile(rec *Reconstruction, projectID, workspaceRoot string) {
 	}
 	rec.Context.Recovery.LastKnownState = fmt.Sprintf("rev=%d tasks=%d evidence=%d",
 		rec.Revision, len(rec.State.Tasks), len(rec.State.Evidence))
-
-	// Save updated context into the actual workspace root.
-	_ = SaveContext(workspaceRoot, rec.Context)
+	// Read-only reconstruction: callers persist explicitly (circular update
+	// or --save). validate/reconstruct must not mutate continuity files.
 }
 
 // determineNextAction analyzes the reconstruction and suggests the next action.
@@ -305,7 +304,7 @@ func determineNextAction(rec *Reconstruction, projectID string) string {
 func FormatReconstruction(rec *Reconstruction) string {
 	var sb strings.Builder
 	sb.WriteString("=== PRAXION CONTINUITY RECONSTRUCTION ===\n")
-	sb.WriteString(fmt.Sprintf("Workspace: %v\n", rec.WorkspaceState.DBExists))
+	sb.WriteString(fmt.Sprintf("Workspace: %v\n", rec.WorkspaceState.HasWorkspace))
 	if rec.WorkspaceState.DBExists {
 		sb.WriteString(fmt.Sprintf("DB Size: %d bytes\n", rec.WorkspaceState.DBSize))
 	}

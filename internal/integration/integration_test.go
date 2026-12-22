@@ -180,3 +180,71 @@ func TestEmptyProjectCannotBeAccepted(t *testing.T) {
 		t.Fatal("empty project must not be accepted")
 	}
 }
+
+func TestCancelledTasksDoNotBlockIntegration(t *testing.T) {
+	s, p := setup(t)
+	if err := s.Update("AddCancelled", func(st *core.State) error {
+		st.Tasks["t_cancel"] = core.Task{ID: "t_cancel", ProjectID: p, SubprojectID: "s", State: "CANCELLED"}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := IntegrateSubproject(s, p, "s"); err != nil {
+		t.Fatalf("cancelled task must not block integration: %v", err)
+	}
+	st, _, _ := s.Load()
+	v := ValidateProject(st, p)
+	if !v.Ready {
+		t.Fatalf("project with completed + cancelled subproject tasks must be ready: %+v", v)
+	}
+}
+
+func TestTopLevelCompletedTaskRequiresEvidence(t *testing.T) {
+	s, _ := setup(t)
+	if err := s.Update("TopLevel", func(st *core.State) error {
+		st.Tasks["t_top"] = core.Task{ID: "t_top", ProjectID: "p", State: "COMPLETED"}
+		sp := st.Subprojects["s"]
+		_ = sp
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	st, _, _ := s.Load()
+	v := ValidateProject(st, "p")
+	found := false
+	for _, f := range v.Findings {
+		if strings.Contains(f, "t_top") {
+			found = true
+		}
+	}
+	if !found || v.Ready {
+		t.Fatalf("top-level completed task without evidence must be flagged: %+v", v)
+	}
+}
+
+func TestIntegrationRespectsSubprojectDependencyOrder(t *testing.T) {
+	s, p := setup(t)
+	if err := s.Update("Deps", func(st *core.State) error {
+		st.Subprojects["core"] = core.Subproject{ID: "core", ProjectID: p, Name: "core", Integration: "NOT_INTEGRATED"}
+		st.Subprojects["app"] = core.Subproject{ID: "app", ProjectID: p, Name: "app", Integration: "NOT_INTEGRATED", Dependencies: []string{"core"}}
+		st.Tasks["t_core"] = core.Task{ID: "t_core", ProjectID: p, SubprojectID: "core", State: "COMPLETED", Command: []string{"true"}}
+		st.Tasks["t_app"] = core.Task{ID: "t_app", ProjectID: p, SubprojectID: "app", State: "COMPLETED", Command: []string{"true"}}
+		for _, id := range []string{"t_core", "t_app"} {
+			ev := core.Evidence{ID: "ev_" + id, ProjectID: p, TaskID: id, Outcome: "PASS", Claim: "ok", Level: "E2"}
+			ev.Digest = engine.EvidenceDigest(ev)
+			st.Evidence[ev.ID] = ev
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := IntegrateSubproject(s, p, "app"); err == nil {
+		t.Fatal("dependent subproject must not integrate before its dependency")
+	}
+	if _, err := IntegrateSubproject(s, p, "core"); err != nil {
+		t.Fatalf("core integrate: %v", err)
+	}
+	if _, err := IntegrateSubproject(s, p, "app"); err != nil {
+		t.Fatalf("app integrate after core: %v", err)
+	}
+}

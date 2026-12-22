@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -339,5 +340,42 @@ func TestInsufficientBalanceClassifiedQuota(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "402") {
 		t.Fatalf("message must keep status: %v", err)
+	}
+}
+
+func TestChatStreamRecordsBreaker(t *testing.T) {
+	var calls int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"error":"invalid_api_key"}`))
+	}))
+	defer ts.Close()
+	cfg := testCfg()
+	cfg.Providers[0].BaseURL = ts.URL + "/v1"
+	r, _ := NewRouter(cfg)
+	for i := 0; i < 2; i++ {
+		_ = r.ChatStream(context.Background(), "cheap-fast", []Message{{Role: "user", Content: "hi"}}, 10, func(string) {})
+	}
+	if n := atomic.LoadInt32(&calls); n != 1 {
+		t.Fatalf("open circuit must prevent second stream call: calls=%d", n)
+	}
+}
+
+func TestContextWindowCheckedForStreamAndStructured(t *testing.T) {
+	cfg := testCfg()
+	r, err := NewRouter(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	big := strings.Repeat("x", 40000) // ~10k tokens > 8k window
+	if err := r.ChatStream(context.Background(), "cheap-fast", []Message{{Role: "user", Content: big}}, 10, func(string) {}); err == nil {
+		t.Fatal("stream must refuse an oversized context")
+	}
+	var out struct{}
+	if _, err := r.StructuredOutput(context.Background(), StructuredOutputRequest{
+		Model: "cheap-fast", SystemPrompt: big, UserPrompt: "hi",
+	}, &out); err == nil {
+		t.Fatal("structured output must refuse an oversized context")
 	}
 }

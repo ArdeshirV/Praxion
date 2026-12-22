@@ -131,3 +131,30 @@ func TestParseError(t *testing.T) {
 		t.Fatalf("parse error expected: %v", m)
 	}
 }
+
+func TestTaskAndEvidenceListSorted(t *testing.T) {
+	srv := newMCPServer(t)
+	for _, id := range []string{"t3", "t1", "t2"} {
+		if err := srv.Store.Update("TaskCreated", func(st *core.State) error {
+			st.Tasks[id] = core.Task{ID: id, ProjectID: "prj_1", State: "READY"}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := 0; i < 5; i++ {
+		out, err := srv.run("praxion_task_list", "prj_1", 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var arr []core.Task
+		if err := json.Unmarshal([]byte(out), &arr); err != nil {
+			t.Fatal(err)
+		}
+		for i := 1; i < len(arr); i++ {
+			if arr[i-1].ID > arr[i].ID {
+				t.Fatalf("tasks not sorted: %v", arr)
+			}
+		}
+	}
+}

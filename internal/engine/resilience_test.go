@@ -297,8 +297,11 @@ func TestContextExhaustionRecoversViaContinuationPackage(t *testing.T) {
 			} `json:"messages"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&req)
-		if len(req.Messages) > 0 {
-			secondPrompt = req.Messages[0].Content
+		for _, m := range req.Messages {
+			if secondPrompt != "" {
+				secondPrompt += "\n"
+			}
+			secondPrompt += m.Content
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{

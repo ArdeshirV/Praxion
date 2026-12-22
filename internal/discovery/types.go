@@ -277,7 +277,28 @@ func ValidateBacklogItem(item BacklogItem) error {
 	if !validStates[item.State] {
 		return fmt.Errorf("invalid state %q", item.State)
 	}
+	switch item.Risk {
+	case "", "R0", "R1", "R2", "R3":
+	default:
+		return fmt.Errorf("invalid risk %q (expected R0..R3)", item.Risk)
+	}
 	return nil
+}
+
+// RiskClass maps discovery risk levels (LOW/MEDIUM/HIGH) to Praxion risk
+// classes R0..R3. Unknown values default to R1 (reversible local).
+func RiskClass(risk string) string {
+	switch strings.ToUpper(strings.TrimSpace(risk)) {
+	case "HIGH", "R3":
+		return "R3"
+	case "MEDIUM", "R2":
+		return "R2"
+	case "R0":
+		return "R0"
+	case "LOW", "R1":
+		return "R1"
+	}
+	return "R1"
 }
 
 // ToBacklogItem converts a validated discovery item to a backlog item.
@@ -295,7 +316,7 @@ func (d *DiscoveryItem) ToBacklogItem(priority int) BacklogItem {
 		Dependencies:       d.Dependencies,
 		AcceptanceCriteria: d.AcceptanceCriteria,
 		EstimatedEffort:    d.EstimatedEffort,
-		Risk:               d.Risk,
+		Risk:               RiskClass(d.Risk),
 		CreatedAt:          now,
 		UpdatedAt:          now,
 		ModelCostUSD:       d.ModelCostUSD,
@@ -344,18 +365,21 @@ func Reconcile(discovered []DiscoveryItem, existingTasks []SimpleTask, existingB
 		existingBacklogTitles[strings.ToLower(b.Title)] = b
 	}
 
-	for _, item := range discovered {
+	for i := range discovered {
+		item := discovered[i]
 		// Check for exact title match (case-insensitive)
 		lowerTitle := strings.ToLower(strings.TrimSpace(item.Title))
 		if existing, ok := existingTitles[lowerTitle]; ok {
 			item.Status = DiscStatusDuplicate
 			item.ReconciledTask = existing.ID
+			discovered[i] = item
 			result.Duplicates = append(result.Duplicates, item)
 			continue
 		}
 		if existing, ok := existingBacklogTitles[lowerTitle]; ok {
 			item.Status = DiscStatusDuplicate
 			item.ReconciledTask = existing.ID
+			discovered[i] = item
 			result.Duplicates = append(result.Duplicates, item)
 			continue
 		}
@@ -378,11 +402,13 @@ func Reconcile(discovered []DiscoveryItem, existingTasks []SimpleTask, existingB
 		}
 		if similar {
 			item.Status = DiscStatusRejected
+			discovered[i] = item
 			result.Rejected = append(result.Rejected, item)
 			continue
 		}
 		// Accept
 		item.Status = DiscStatusAccepted
+		discovered[i] = item
 		result.Accepted = append(result.Accepted, item)
 	}
 	return result
@@ -477,4 +503,23 @@ func (d *DiscoveryItem) ToJSON() (string, error) {
 func (r *DiscoveryResult) ToJSON() (string, error) {
 	b, err := json.Marshal(r)
 	return string(b), err
+}
+
+// ValidateWorkerProfile checks worker status and load invariants.
+func ValidateWorkerProfile(w WorkerProfile) error {
+	switch w.Status {
+	case "AVAILABLE", "BUSY", "OFFLINE":
+	default:
+		return fmt.Errorf("invalid worker status %q", w.Status)
+	}
+	if w.MaxLoad < 0 {
+		return errors.New("max_load must be >= 0")
+	}
+	if w.CurrentLoad < 0 {
+		return errors.New("current_load must be >= 0")
+	}
+	if w.MaxLoad > 0 && w.CurrentLoad > w.MaxLoad {
+		return fmt.Errorf("current_load %d exceeds max_load %d", w.CurrentLoad, w.MaxLoad)
+	}
+	return nil
 }

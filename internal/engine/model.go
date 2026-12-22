@@ -35,7 +35,7 @@ func (e Engine) runModelTask(ctx context.Context, t core.Task, projectID string)
 	if p, _, _ := e.projectBudget(projectID); p > 0 {
 		est := e.estimateModelCost(t.Model, t.Prompt)
 		if err := e.Store.ReserveBudget(projectID, est); err != nil {
-			return core.Evidence{}, err
+			return core.Evidence{}, models.BudgetFailure(err.Error())
 		}
 		reserved = est
 		budgeted = true
@@ -65,20 +65,27 @@ func (e Engine) runModelTask(ctx context.Context, t core.Task, projectID string)
 		prompt = continuationPrompt(t, 12000)
 	}
 	injectedSkills := []string{}
-	if len(t.SkillNames) > 0 {
-		var sb strings.Builder
-		for _, name := range t.SkillNames {
-			sk, err := skills.Find(name, e.SkillRoots...)
-			if err != nil {
-				return core.Evidence{}, fmt.Errorf("skill provisioning failed: %w", err)
-			}
-			injectedSkills = append(injectedSkills, sk.Name)
-			sb.WriteString("# Skill: " + sk.Name + "\n\n" + sk.Body + "\n\n")
+	// Separate stable content (common harness instructions, reusable skills)
+	// from the dynamic task prompt so the stable prefix stays byte-identical
+	// across equivalent requests and can be cached by the provider.
+	stable := []models.PromptComponent{{
+		ID:      "instructions:harness",
+		Content: "Follow the task instructions. Report uncertainty honestly; never invent verification results.",
+	}}
+	for _, name := range t.SkillNames {
+		sk, err := skills.Find(name, e.SkillRoots...)
+		if err != nil {
+			return core.Evidence{}, fmt.Errorf("skill provisioning failed: %w", err)
 		}
-		sb.WriteString("# Task\n\n" + prompt)
-		prompt = sb.String()
+		injectedSkills = append(injectedSkills, sk.Name)
+		stable = append(stable, models.PromptComponent{ID: "skill:" + sk.Name, Content: "# Skill: " + sk.Name + "\n\n" + sk.Body})
 	}
-	res, usedModel, fallbackNote, err := e.chatWithFallback(ctx, t, prompt)
+	plan := models.CompilePrompt(stable, "# Task\n\n"+prompt)
+	if len(t.SkillNames) > 0 {
+		prompt = plan.Full
+	}
+	messages := promptMessages(plan)
+	res, usedModel, fallbackNote, err := e.chatWithFallback(ctx, t, messages)
 	if err != nil {
 		return core.Evidence{}, err
 	}
@@ -89,31 +96,76 @@ func (e Engine) runModelTask(ctx context.Context, t core.Task, projectID string)
 		rel = "output.md"
 	}
 	rel = filepath.Clean(rel)
-	if filepath.IsAbs(rel) || strings.HasPrefix(rel, "..") {
+	if filepath.IsAbs(rel) || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return core.Evidence{}, fmt.Errorf("output_path must stay inside the task workspace: %q", t.OutputPath)
 	}
 	outFile := filepath.Join(t.Workspace, rel)
 	if err := os.MkdirAll(filepath.Dir(outFile), 0o755); err != nil {
 		return core.Evidence{}, err
 	}
+	if err := ensureInsideWorkspace(t.Workspace, filepath.Dir(outFile)); err != nil {
+		return core.Evidence{}, fmt.Errorf("output_path must stay inside the task workspace: %q", t.OutputPath)
+	}
 	if err := os.WriteFile(outFile, []byte(res.Content), 0o644); err != nil {
 		return core.Evidence{}, err
 	}
 	return core.Evidence{
 		ID: core.ID("ev"), ProjectID: projectID, TaskID: t.ID,
-		Claim:       "Model produced a response saved to " + rel,
-		Source:      "model:" + usedModel + " -> " + outFile,
-		Level:       "E5",
-		Outcome:     "PASS",
-		Output:      res.Content,
-		ExitCode:    0,
-		Environment: fmt.Sprintf("model=%s latency_ms=%d", usedModel, res.LatencyMillis),
-		Limitations: fmt.Sprintf("model-generated content (E5) — not independently verified unless a verify command passes; model_requested=%s model_used=%s tokens=%d%s%s",
-			t.Model, usedModel, res.PromptTokens+res.CompletionTokens, skillNote(injectedSkills), fallbackNote),
+		Claim:          "Model produced a response saved to " + rel,
+		Source:         "model:" + usedModel + " -> " + outFile,
+		Level:          "E5",
+		Outcome:        "PASS",
+		Classification: "INFERRED",
+		Output:         res.Content,
+		ExitCode:       0,
+		Environment:    fmt.Sprintf("model=%s latency_ms=%d", usedModel, res.LatencyMillis),
+		Limitations: fmt.Sprintf("model-generated content (E5) — not independently verified unless a verify command passes; model_requested=%s model_used=%s tokens=%d%s%s%s",
+			t.Model, usedModel, res.PromptTokens+res.CompletionTokens, cacheNote(res, plan), skillNote(injectedSkills), fallbackNote),
 		CostUSD: res.Cost,
 		Tokens:  res.PromptTokens + res.CompletionTokens,
 		At:      time.Now().UTC(),
 	}, nil
+}
+
+// ensureInsideWorkspace resolves symlinks of root and dir and reports an
+// error when dir escapes the workspace through a symlinked path component.
+func ensureInsideWorkspace(root, dir string) error {
+	realRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return err
+	}
+	realDir, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return err
+	}
+	rel, err := filepath.Rel(realRoot, realDir)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return fmt.Errorf("path escapes workspace")
+	}
+	return nil
+}
+
+// promptMessages keeps stable components in the system role and the dynamic
+// task in the user role. Providers that cache system/prefix content can reuse
+// the stable block across equivalent tasks.
+func promptMessages(plan models.PromptPlan) []models.Message {
+	return []models.Message{
+		{Role: "system", Content: plan.StableText},
+		{Role: "user", Content: plan.Dynamic},
+	}
+}
+
+// cacheNote reports observable cache metrics without inventing hits when the
+// provider did not report cache usage.
+func cacheNote(res models.ChatResult, plan models.PromptPlan) string {
+	if plan.StableHash != "" {
+		if res.UsageMetricsReported {
+			return fmt.Sprintf("; prompt_stable_hash=%s cache_reported=true cached_tokens=%d cache_creation=%d cache_read=%d cache_hit_ratio=%.2f cache_savings_usd=%.6f",
+				plan.StableHash, res.CachedPromptTokens, res.CacheCreationTokens, res.CacheReadTokens, res.CacheHitRatio, res.CacheSavingsUSD)
+		}
+		return fmt.Sprintf("; prompt_stable_hash=%s cache_reported=false", plan.StableHash)
+	}
+	return ""
 }
 
 func skillNote(names []string) string {
@@ -171,12 +223,12 @@ func fallbackEligible(kind models.FailureKind) bool {
 // router and, when the failure class permits and FallbackEnabled is set,
 // selects a capability-compatible, authorized alternative. Provider and model
 // transitions are returned as a bounded note for evidence (no secrets).
-func (e Engine) chatWithFallback(ctx context.Context, t core.Task, prompt string) (models.ChatResult, string, string, error) {
+func (e Engine) chatWithFallback(ctx context.Context, t core.Task, messages []models.Message) (models.ChatResult, string, string, error) {
 	router := e.router()
 	if router == nil {
 		return models.ChatResult{}, t.Model, "", fmt.Errorf("model router not configured (provide .praxion/models.json)")
 	}
-	res, err := router.Chat(ctx, t.Model, []models.Message{{Role: "user", Content: prompt}}, 0)
+	res, err := router.Chat(ctx, t.Model, messages, 0)
 	if err == nil {
 		return res, t.Model, "", nil
 	}
@@ -207,7 +259,7 @@ func (e Engine) chatWithFallback(ctx context.Context, t core.Task, prompt string
 	}
 	var lastErr error
 	for _, alt := range alternatives {
-		res, altErr := router.Chat(ctx, alt.Name, []models.Message{{Role: "user", Content: prompt}}, 0)
+		res, altErr := router.Chat(ctx, alt.Name, messages, 0)
 		if altErr == nil {
 			note := fmt.Sprintf("; fallback: original=%s reason=%s replacement=%s provider=%s provider_authorized=%v",
 				t.Model, f.Kind, alt.Name, alt.Provider, allowed(alt.Provider))

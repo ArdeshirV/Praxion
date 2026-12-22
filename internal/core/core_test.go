@@ -640,7 +640,7 @@ func TestBacklogSyncsFromLinkedTask(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := s.SaveBacklogItems([]discovery.BacklogItem{
-		{ID: "bl_1", ProjectID: "p", Title: "Work", State: discovery.BacklogStateBacklog, Risk: "R1"},
+		{ID: "bl_1", ProjectID: "p", Title: "Work", Priority: 1, State: discovery.BacklogStateBacklog, Risk: "R1"},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -720,5 +720,265 @@ func TestProblemBlockedWhenTaskFails(t *testing.T) {
 	got, _ = s.GetProblem(pr.ID)
 	if strings.Count(got.RootCause, "exit=1") != 1 {
 		t.Fatalf("duplicated reason: %q", got.RootCause)
+	}
+}
+
+func TestDigestIgnoresAttemptRuntimeButCoversPackage(t *testing.T) {
+	a := Task{ID: "t", ProjectID: "p", State: "READY", Command: []string{"sh", "-c", "make"}, Risk: "R2", Verify: []string{"make", "test"}}
+	d := Digest(a)
+	a.State = "WAITING"
+	a.Retries = 2
+	a.FailureKind = "RATE_LIMITED"
+	a.Pid = 123
+	a.Host = "h"
+	a.Heartbeat = "now"
+	a.Continuation = &Continuation{TaskID: "t", NextAction: "retry"}
+	if Digest(a) != d {
+		t.Fatal("runtime/attempt fields must not change the package digest")
+	}
+	a.Command = []string{"rm", "-rf", "/"}
+	if Digest(a) == d {
+		t.Fatal("command mutation must invalidate the approval digest")
+	}
+}
+
+func TestVersionMatchesRelease(t *testing.T) {
+	if Version != "0.22.33" {
+		t.Fatalf("core.Version=%q must match VERSION 0.22.33", Version)
+	}
+}
+
+func TestExecutionCommandArgvRoundTrip(t *testing.T) {
+	s := newTestStore(t)
+	argv := []string{"sh", "-c", "echo hello world > out.txt"}
+	if err := s.SaveExecution(&Execution{ID: "exec_argv", ProjectID: "p", TaskID: "t", Status: "RUNNING", Command: argv}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.GetExecution("exec_argv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Command) != 3 || got.Command[2] != argv[2] {
+		t.Fatalf("argv corrupted: %#v", got.Command)
+	}
+	list, err := s.ListExecutions("p", "")
+	if err != nil || len(list) != 1 || len(list[0].Command) != 3 {
+		t.Fatalf("list argv: %#v err=%v", list, err)
+	}
+}
+
+func TestProblemRiskValidated(t *testing.T) {
+	s := newTestStore(t)
+	if err := s.Update("P", func(st *State) error {
+		st.Projects["p"] = Project{ID: "p", Name: "p", Development: "ACTIVE"}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CreateProblem(Problem{ProjectID: "p", Title: "bad risk", Risk: "HIGH"}); err == nil {
+		t.Fatal("non-R risk must be rejected")
+	}
+	if _, err := s.CreateProblem(Problem{ProjectID: "p", Title: "bad sev", Severity: "URGENT"}); err == nil {
+		t.Fatal("invalid severity must be rejected")
+	}
+	pr, err := s.CreateProblem(Problem{ProjectID: "p", Title: "ok", Risk: "r2", Severity: "high"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pr.Risk != "R2" || pr.Severity != "HIGH" {
+		t.Fatalf("normalization failed: %+v", pr)
+	}
+}
+
+func TestBacklogListDoesNotLeakUnscopedItems(t *testing.T) {
+	s := newTestStore(t)
+	if err := s.SaveBacklogItems([]discovery.BacklogItem{
+		{ID: "bl_p1", ProjectID: "p1", Title: "one", Priority: 1, State: discovery.BacklogStateBacklog, Risk: "R1"},
+		{ID: "bl_p2", ProjectID: "p2", Title: "two", Priority: 1, State: discovery.BacklogStateBacklog, Risk: "R1"},
+		{ID: "bl_none", ProjectID: "", Title: "none", Priority: 1, State: discovery.BacklogStateBacklog, Risk: "R1"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	items, err := s.GetBacklogItems("p1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 || items[0].ID != "bl_p1" {
+		t.Fatalf("project filter leaked items: %+v", items)
+	}
+	all, _ := s.GetBacklogItems("", nil)
+	if len(all) != 3 {
+		t.Fatalf("empty project filter must list all: %d", len(all))
+	}
+}
+
+func TestSaveBacklogValidates(t *testing.T) {
+	s := newTestStore(t)
+	if err := s.SaveBacklogItems([]discovery.BacklogItem{
+		{ID: "b", ProjectID: "p", Title: "bad", Priority: 1, State: discovery.BacklogStateBacklog, Risk: "HIGH"},
+	}); err == nil {
+		t.Fatal("non-R backlog risk must be rejected")
+	}
+}
+
+func TestHeartbeatDoesNotClobberLoadOrStatus(t *testing.T) {
+	s := newTestStore(t)
+	if err := s.Update("W", func(st *State) error {
+		st.WorkerProfiles["w1"] = discovery.WorkerProfile{ID: "w1", Status: "BUSY", CurrentLoad: 2, MaxLoad: 3}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.TouchWorkerHeartbeat("w1"); err != nil {
+		t.Fatal(err)
+	}
+	w, _ := s.GetWorkerProfile("w1")
+	if w.Status != "BUSY" || w.CurrentLoad != 2 || w.LastHeartbeat.IsZero() {
+		t.Fatalf("heartbeat clobbered worker state: %+v", w)
+	}
+	if err := s.TouchWorkerHeartbeat("missing"); err == nil {
+		t.Fatal("missing worker must error")
+	}
+}
+
+func TestValidateRejectsInvalidTaskStateAndRisk(t *testing.T) {
+	st := NewState()
+	st.Projects["p"] = Project{ID: "p", Development: "ACTIVE"}
+	st.Tasks["t"] = Task{ID: "t", ProjectID: "p", State: "BOGUS"}
+	if err := Validate(st); err == nil {
+		t.Fatal("invalid task state must fail validation")
+	}
+	st.Tasks["t"] = Task{ID: "t", ProjectID: "p", State: "READY", Risk: "HIGH"}
+	if err := Validate(st); err == nil {
+		t.Fatal("invalid task risk must fail validation")
+	}
+	st.Tasks["t"] = Task{ID: "t", ProjectID: "p", State: "READY", Risk: "R2"}
+	if err := Validate(st); err != nil {
+		t.Fatalf("valid task rejected: %v", err)
+	}
+}
+
+func TestValidateSubprojectIntegrityAndCycles(t *testing.T) {
+	st := NewState()
+	st.Projects["p"] = Project{ID: "p", Development: "ACTIVE"}
+	st.Subprojects["a"] = Subproject{ID: "a", ProjectID: "p", Name: "A", Dependencies: []string{"missing"}}
+	if err := Validate(st); err == nil {
+		t.Fatal("unknown subproject dependency must fail validation")
+	}
+	st.Subprojects["a"] = Subproject{ID: "a", ProjectID: "p", Name: "A", Dependencies: []string{"b"}}
+	st.Subprojects["b"] = Subproject{ID: "b", ProjectID: "p", Name: "B", Dependencies: []string{"a"}}
+	if err := Validate(st); err == nil || !strings.Contains(err.Error(), "cycle") {
+		t.Fatalf("subproject cycle must fail validation: %v", err)
+	}
+}
+
+func TestSaveDiscoveryRejectsInvalid(t *testing.T) {
+	s := newTestStore(t)
+	bad := discovery.DiscoveryItem{ID: "d", ProjectID: "p", Title: "t", Description: "d", Category: "nope", Confidence: 0.5, Impact: "LOW", Risk: "LOW", Status: discovery.DiscStatusProposed}
+	if err := s.SaveDiscoveryItems([]discovery.DiscoveryItem{bad}); err == nil {
+		t.Fatal("invalid discovery item must be rejected")
+	}
+}
+
+func TestPromoteBacklogRejectsInvalidRisk(t *testing.T) {
+	s := newTestStore(t)
+	if err := s.Update("P", func(st *State) error {
+		st.Projects["p"] = Project{ID: "p", Name: "p", Development: "ACTIVE"}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveBacklogItems([]discovery.BacklogItem{{ID: "b", ProjectID: "p", Title: "x", Priority: 1, State: discovery.BacklogStateBacklog, Risk: "R1"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.PromoteBacklogItem("b", Task{Risk: "BAD"}, t.TempDir(), false); err == nil {
+		t.Fatal("invalid task risk must be rejected on promote")
+	}
+}
+
+func TestAssignBacklogToWorkerAtomicAndComplete(t *testing.T) {
+	s := newTestStore(t)
+	if err := s.Update("Setup", func(st *State) error {
+		st.Projects["p"] = Project{ID: "p", Name: "p", Development: "ACTIVE"}
+		st.WorkerProfiles["w1"] = discovery.WorkerProfile{ID: "w1", Status: "AVAILABLE", MaxLoad: 1, LastHeartbeat: time.Now().UTC()}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveBacklogItems([]discovery.BacklogItem{{ID: "bl", ProjectID: "p", Title: "x", Priority: 1, State: discovery.BacklogStateReady, Risk: "R1"}}); err != nil {
+		t.Fatal(err)
+	}
+	a, err := s.AssignBacklogToWorker("w1", "bl", "", time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, _, _ := s.Load()
+	if st.WorkerProfiles["w1"].CurrentLoad != 1 || st.WorkerProfiles["w1"].Status != "BUSY" {
+		t.Fatalf("worker not claimed: %+v", st.WorkerProfiles["w1"])
+	}
+	if st.BacklogItems["bl"].State != discovery.BacklogStateAssigned || st.BacklogItems["bl"].AssignedWorker != "w1" {
+		t.Fatalf("backlog not assigned: %+v", st.BacklogItems["bl"])
+	}
+	// Second assign must fail: worker at max load
+	if _, err := s.AssignBacklogToWorker("w1", "bl", "", time.Minute); err == nil {
+		t.Fatal("second assignment must fail")
+	}
+	// Complete with unknown evidence must fail and leave state unchanged
+	if err := s.CompleteAssignmentAtomically(a.ID, "ev_missing"); err == nil {
+		t.Fatal("unknown evidence must fail")
+	}
+	st2, _, _ := s.Load()
+	if st2.Assignments[a.ID].Status != "ASSIGNED" || st2.WorkerProfiles["w1"].CurrentLoad != 1 {
+		t.Fatalf("failed completion mutated state: %+v", st2.Assignments[a.ID])
+	}
+	if err := s.CompleteAssignmentAtomically(a.ID, ""); err != nil {
+		t.Fatal(err)
+	}
+	st3, _, _ := s.Load()
+	if st3.Assignments[a.ID].Status != "COMPLETED" || st3.WorkerProfiles["w1"].CurrentLoad != 0 || st3.BacklogItems["bl"].State != discovery.BacklogStateCompleted {
+		t.Fatalf("completion not atomic: %+v", st3)
+	}
+	if err := s.CompleteAssignmentAtomically(a.ID, ""); err == nil {
+		t.Fatal("double completion must fail")
+	}
+}
+
+func TestWorkerProfileValidation(t *testing.T) {
+	s := newTestStore(t)
+	if err := s.Update("P", func(st *State) error {
+		st.Projects["p"] = Project{ID: "p", Name: "p", Development: "ACTIVE"}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveWorkerProfile(&discovery.WorkerProfile{ID: "w", Status: "SLEEPING"}); err == nil {
+		t.Fatal("invalid worker status must be rejected")
+	}
+	if err := s.SaveWorkerProfile(&discovery.WorkerProfile{ID: "w2", Status: "AVAILABLE", MaxLoad: 1, CurrentLoad: 2}); err == nil {
+		t.Fatal("load exceeding max must be rejected")
+	}
+	if err := s.SaveWorkerProfile(&discovery.WorkerProfile{ID: "w3", Status: ""}); err != nil {
+		t.Fatalf("defaults must be applied: %v", err)
+	}
+	w, _ := s.GetWorkerProfile("w3")
+	if w.Status != "AVAILABLE" || w.MaxLoad != 2 {
+		t.Fatalf("defaults not applied: %+v", w)
+	}
+}
+
+func TestExecutionPartialUpdatePreservesOutput(t *testing.T) {
+	s := newTestStore(t)
+	if err := s.SaveExecution(&Execution{ID: "ex_1", ProjectID: "p", TaskID: "t", Status: "RUNNING", Output: "partial log", Result: "running"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveExecution(&Execution{ID: "ex_1", ProjectID: "p", TaskID: "t", Status: "INTERRUPTED", Error: "executor died"}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.GetExecution("ex_1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Output != "partial log" || got.Result != "running" || got.Status != "INTERRUPTED" {
+		t.Fatalf("partial update erased recorded fields: %+v", got)
 	}
 }

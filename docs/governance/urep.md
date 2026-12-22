@@ -32,7 +32,11 @@ level and classification — the operator asserts provenance, Praxion records it
 - R2/R3 tasks execute only after `praxion task approve <id>`, which stores a
   digest of the exact task package. Any later mutation to command, verify,
   workspace, resources, risk, timeout, or dependencies invalidates the approval
-  and the task is gated again.
+  and the task is gated again. Execution-attempt/runtime fields (retries,
+  failure kind, retry cooldown, continuation package, executor pid/host/
+  heartbeat) are excluded from the digest so a transient attempt does not
+  revoke an approval of the unchanged package. Clients cannot submit an
+  approval digest when creating a task.
 - The state machine, dependency graph, approval digests, and conflict rules are
   deterministic: no model output can bypass them.
 
@@ -55,7 +59,7 @@ level and classification — the operator asserts provenance, Praxion records it
 | Stream missing marker / sequence gap | VERIFIED | models failure tests 0.21.9 (E2) |
 | Persistent circuit breaker across restart | VERIFIED | TestPersistentBreakerOpensAndSurvivesRestart (E2) |
 | Provider fallback with authorization allow-list | VERIFIED | breaker tests 0.21.7 (E2) |
-| Crash reconciliation, no repeat of completed work | VERIFIED | lifecycle tests 0.22.0 (E2) |
+| Crash reconciliation, no repeat of completed work | VERIFIED | lifecycle tests 0.22.x (E2) |
 | Worker reassignment without duplicate Task | VERIFIED | lifecycle tests 0.22.1 (E2) |
 | Harness crash classification | VERIFIED | resilience tests 0.22.2 (E2) |
 | Worker disappearance release | VERIFIED | lifecycle tests 0.22.4 (E2) |

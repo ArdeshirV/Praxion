@@ -318,3 +318,27 @@ func TestDetermineNextActionSurfacesProblems(t *testing.T) {
 		t.Fatalf("verified problem must not be surfaced as open: %q", next)
 	}
 }
+
+func TestReconstructDoesNotWriteContext(t *testing.T) {
+	dir := t.TempDir()
+	praxionDir := filepath.Join(dir, ".praxion")
+	if err := os.MkdirAll(praxionDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	store := core.Store{Path: filepath.Join(praxionDir, "praxion.db")}
+	if err := store.Init(); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Update("P", func(st *core.State) error {
+		st.Projects["p"] = core.Project{ID: "p", Name: "p", Development: "ACTIVE"}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReconstructContext(dir, "p"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, DirName, ContextFile)); !os.IsNotExist(err) {
+		t.Fatalf("reconstruct must not write context file: err=%v", err)
+	}
+}

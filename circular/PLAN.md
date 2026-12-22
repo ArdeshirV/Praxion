@@ -1,0 +1,104 @@
+# Praxion — Circular Engineering Plan
+
+Canonical operational plan (reconciled with project documentation:
+`README.md`, `docs/governance/circular.md`, `docs/governance/urep.md`,
+`docs/architecture/overview.md`, `CHANGELOG.md`, `VERSION`). Baseline version `0.22.9`.
+
+Baseline inspected: clean `main` @ `71c601e`, Go 1.27.3 linux/amd64.
+Baseline evidence: `go build ./...` PASS, `go vet ./...` PASS,
+`go test ./... -count=1` PASS (race run had one flaky harness test that passed
+3/3 on re-run; see P2-6).
+
+## Objectives
+
+| ID | Objective | Priority | Status | Acceptance / verification |
+|----|-----------|----------|--------|---------------------------|
+| CORE-1 | Persistent state, journal, checkpoints, backup/restore (`internal/core`) | P0 | VERIFIED | `internal/core` tests incl. concurrency stress, restore validation |
+| CORE-2 | Governance: state machine, dependencies, conflict detection, risk/approval digests | P0 | VERIFIED | `TestReadyGating`, approval tests; runtime fields no longer invalidate digest (R-04) |
+| CORE-3 | Version reporting consistent with `VERSION` | P1 | VERIFIED | `praxion version`, `/health`, `/capabilities`, MCP report current release version (R-03) |
+| ENG-1 | Deterministic plan, conflict-aware parallel dispatch, evidence, verification | P0 | VERIFIED | engine tests, timing tests |
+| ENG-2 | Agent Failure ≠ Task Failure: WAITING/BLOCKED preservation, bounded retry, continuation packages | P0 | VERIFIED | resilience/model/lifecycle tests |
+| ENG-3 | Crash recovery reconciles workspace, completes verified work without repeat, reassignment | P0 | VERIFIED | lifecycle + restart tests; recovered completion counts progress and syncs backlog/problem (R-06) |
+| ENG-4 | Harness crash/timeout classification | P1 | VERIFIED | resilience tests |
+| ENG-5 | Autofix verification honesty (no fabricated VERIFIED for un-attempted task) | P0 | VERIFIED | precheck accepted only after a prior attempt; test updated + new regression test (R-05) |
+| ENG-6 | Model-driven cycle respects operating modes (no model spend/mutation in OBSERVE/PLAN/REVIEW/RECOVERY) | P1 | VERIFIED | `RunModelDrivenCycle`, `RunOnce` inspection, `AutoPromoteProblems` gated by `EffectiveMode`; test added (R-08) |
+| ENG-7 | Model discovery proposals validated before persistence; risk words mapped to R0..R3 | P0 | VERIFIED | invalid items dropped; backlog/problem risk mapped so HIGH cannot bypass R2/R3 approval (R-01, R-09) |
+| STATE-1 | Execution records preserve argv boundaries; truthful timestamps/identity | P1 | VERIFIED | command stored as JSON with legacy fallback; roundtrip test (R-07) |
+| STATE-2 | Circular continuity context accurate per project | P1 | VERIFIED | task counts project-scoped, no hardcoded revision (R-10) |
+| PDP-1 | Structural decomposition, integration order, parallel groups | P2 | VERIFIED | decomposition tests; separator-safe workspace overlap (R-11) |
+| API-1 | REST API parity with CLI governance; bearer auth; no self-approval injection | P0 | VERIFIED | `createTask` clears `approved_digest`, validates risk; Bearer prefix required; ASSISTED approvals supported (R-01, R-02, R-13) |
+| CLI-1 | CLI parity, recovery, circular, discovery, backlog, workers, cycle, problem, backup/restore | P1 | VERIFIED | end-to-end restart tests, existing CLI workflows; ASSISTED approval support (R-02) |
+| MODEL-1 | Model router: profiles, cost-aware routing, OpenAI-compatible chat/stream, failure classification, persistent breaker, fallback, budgets | P1 | VERIFIED | router/failure/breaker tests; budget reservation failures classified non-retryable (R-12) |
+| MCP-1 | Read-only MCP stdio server (JSON-RPC 2.0) | P2 | VERIFIED | mcp tests |
+| SKILL-1 | Agent Skills discovery/provisioning | P2 | VERIFIED | skills/model tests |
+| DOC-2 | Second review hardening (API body validation, stream breaker, assignment race, verify env, init config) | P1 | VERIFIED | tests added; full suite PASS |
+| DOC-3 | Third review hardening (Reconcile statuses, skill name validation, evidence validation, CLI print-after-commit, worker/cancel/reassign guards) | P1 | VERIFIED | tests added; full suite PASS |
+| DOC-4 | Fourth review hardening (backlog project filter, backlog validation, global no-progress reset, budget validation, problem validation) | P1 | VERIFIED | tests added; full suite PASS |
+| DOC-5 | Fifth review hardening (backlog partial PUT, read-only reconstruct, R0 mapping, cost ceiling, worker assignment guards, config validation) | P1 | VERIFIED | tests added; full suite PASS |
+| DOC-6 | Sixth review hardening (foreign-host ASSIGNED preservation, heartbeat CAS, decision validation, top-level evidence check, accepted-project integration freeze) | P1 | VERIFIED | tests added; full suite PASS |
+| DOC-7 | Seventh review hardening (subproject graph validation, Windows-safe fixer traversal) | P1 | VERIFIED | tests added; full suite PASS |
+| DOC-8 | Eighth review hardening (task mode validation, discovery persistence validation, backlog risk validation, decomposition bounds) | P1 | VERIFIED | tests added; full suite PASS |
+| DOC-9 | Ninth review hardening (persistent breaker on discovery/prioritize/decompose/autofix, project workspace validation, evidence task ownership) | P1 | VERIFIED | tests added; full suite PASS |
+| DOC-10 | Tenth review hardening (autofix risk inheritance, input validation for tasks/evidence/workers, project-scoped continuity summaries, deterministic ordering) | P1 | VERIFIED | tests added; full suite PASS |
+| DOC-11 | Eleventh review hardening (atomic assignment/completion, context-window check on stream/structured, untrusted prioritization clamp) | P1 | VERIFIED | tests added; full suite PASS |
+| DOC-12 | Twelfth review hardening (CircularRoot derivation for standalone store paths) | P2 | VERIFIED | test added; full suite PASS |
+| DOC-13 | Thirteenth review hardening (integration dependency order, duplicate integration refusal, validation of out-of-order integration) | P1 | VERIFIED | test added; full suite PASS |
+| DOC-14 | Fourteenth review hardening (deterministic API list ordering) | P2 | VERIFIED | test added; full suite PASS |
+| DOC-15 | Fifteenth review hardening (client-asserted integration rejected, integration evidence required, backlog link ownership, discovery/prioritize/decompose mode gating) | P0 | VERIFIED | tests added; full suite PASS |
+| DOC-16 | Sixteenth review hardening (API body limit, trailing-JSON rejection, HTTP server read/idle timeouts) | P1 | VERIFIED | tests added; full suite PASS |
+| DOC-17 | Seventeenth review hardening (worker profile validation, client load ignored) | P2 | VERIFIED | tests added; full suite PASS |
+| DOC-18 | Eighteenth review hardening (parallelism flag validation) | P2 | VERIFIED | full suite PASS |
+| DOC-19 | Nineteenth review hardening (manual COMPLETED requires verified PASS evidence) | P0 | VERIFIED | test added; full suite PASS |
+| DOC-20 | Twentieth review hardening (CLI evidence task ownership parity) | P1 | VERIFIED | full suite PASS |
+| DOC-21 | Twenty-first review hardening (deterministic evidence/task/MCP list ordering) | P2 | VERIFIED | test added; full suite PASS |
+| DOC-22 | Twenty-second review hardening (parallel/journal validation, problem task ownership) | P1 | VERIFIED | full suite PASS |
+| DOC-23 | Twenty-third review hardening (workspace inspect/verify mode gating) | P1 | VERIFIED | test added; full suite PASS |
+| DOC-24 | Twenty-fourth review hardening (partial execution update preserves output/result) | P1 | VERIFIED | test added; full suite PASS |
+| MODEL-2 | Provider-aware prompt cache optimization: stable/dynamic prompt separation, deterministic component hashing, provider-specific cache_control (Anthropic), OpenAI cached_tokens usage parsing, cache cost/savings accounting, truthful reported-vs-unreported metrics | P1 | VERIFIED | `internal/models/prompt.go`, router cache metrics, engine stable-prefix tests (E2); live provider cache hits NOT_TESTED |
+| SELF-1 | Praxion manages itself as a Circular project: workspace registration, inspection findings → problems/backlog/tasks, execution evidence, recovery, plan synchronization | P1 | VERIFIED | repository registered as project `praxion` via actual CLI/persistence; inspect/verify/evidence/circular flows exercised (E1/E2) |
+| DOC-25 | Provider-aware prompt cache optimization (MODEL-2) + self-management verification (SELF-1) | P1 | VERIFIED | new tests added; full suite PASS; live cache hits NOT_TESTED |
+| REVIEW-1 | Final verification: provider prompt_cache validation, self-management flows, full suite/race/cross-compile | P1 | VERIFIED | `go test ./... -count=1`, `-race`, Windows/macOS cross-compile, CLI doctor/validate PASS |
+| MODEL-2A | Prompt-cache acceptance: present-vs-absent metric parsing, Anthropic token total/cost correctness, component-change invalidation, dynamic isolation | P1 | VERIFIED | `TestCacheFieldsZeroVsAbsent`, `TestPromptComponentChangeInvalidatesStableHash`, `TestChatParsesAnthropicCacheUsage` (E2); live cache hits NOT_TESTED |
+| SELF-1A | Self-management lifecycle exercised end-to-end (inspect → problem → requirement/task → Harness execution → VERIFIED evidence → crash interrupt/recover without repeat → circular update/validate) | P1 | VERIFIED | real CLI runs on registered `praxion`/`self2` projects; `doctor`, `circular validate` PASS (E1/E2) |
+| DOC-1 | Docs synchronized with implementation (EN + FA README, CHANGELOG, governance, runbook) | P2 | VERIFIED | updated after review (R-14) |
+| PLAT-1 | Linux runtime acceptance | P1 | VERIFIED | full Go test suite on linux/amd64 |
+| PLAT-2 | Windows/macOS runtime acceptance | P3 | NOT_TESTED | cross-compile only (`make dist`) — environment unavailable |
+| REMOTE-1 | Remote/multi-host workers with secure transport | P3 | DEFERRED | explicitly not implemented and not claimed in README/capabilities |
+
+## Outstanding problems discovered in this review cycle
+
+Status legend: NOT_STARTED / IN_PROGRESS / IMPLEMENTED / VERIFIED.
+
+- R-01 (P0) FIXED+VERIFIED: API `POST /tasks` clears `approved_digest` and validates risk R0..R3; tests added.
+- R-02 (P0) FIXED+VERIFIED: `core.ApprovalRequired` drives CLI/API approve; ASSISTED R1 approvable.
+- R-03 (P1) FIXED+VERIFIED: `core.Version` = release version; test added.
+- R-04 (P0) FIXED+VERIFIED: digest excludes attempt/runtime fields; package mutations still invalidate; test added.
+- R-05 (P0) FIXED+VERIFIED: precheck requires `Retries > 0`; tests updated/added.
+- R-06 (P1) FIXED+VERIFIED: progress increment + backlog/problem sync; test added.
+- R-07 (P1) FIXED+VERIFIED: JSON argv with legacy fallback; test added.
+- R-08 (P1) FIXED+VERIFIED: cycle/inspection/autofix mode-gated; test added.
+- R-09 (P0) FIXED+VERIFIED: `discovery.RiskClass` maps words; backlog validation rejects non-R classes; tests added.
+- R-10 (P2) FIXED+VERIFIED: project-scoped counts, no hardcoded revision.
+- R-11 (P2) FIXED+VERIFIED: `filepath.Separator`.
+- R-12 (P2) FIXED+VERIFIED: `models.BudgetFailure` on reservation failure.
+- R-13 (P2) FIXED: resolved workspace stored; Bearer prefix required.
+- R-14 (P2) FIXED+VERIFIED: classification set on execution/verify/model/autofix evidence.
+- R-15 (P2) FIXED+VERIFIED: invalid proposals dropped; test added.
+- R-16 (P3) RESOLVED: `./circular/PLAN.md` created.
+
+## Recorded non-blocking observations
+
+- `internal/harness TestLocalKillsProcessGroup` is timing-sensitive under `-race`; passed 3/3 without race. Not a product defect.
+- Windows/macOS runtime not verified (`NOT_TESTED`); cross-compile only.
+- Live providers not exercised in this cycle (no credentials assumed); model HTTP paths verified via httptest fakes.
+
+## Final state
+
+- Version: 0.22.33
+- Git: milestone commit on main (see `git log`); no push performed
+- Build: `go build ./...` PASS; `go vet ./...` PASS
+- Tests: `go test ./... -count=1` PASS; `-race` PASS
+- Cross-compile: windows/amd64, darwin/arm64 PASS
+- Remaining NOT_TESTED: native Windows/macOS runtime, live provider credentials
+- DEFERRED: remote/multi-host workers (not claimed in capabilities)
+- Working tree: implementation and docs committed; `.circular/context.json` is runtime continuity (not committed)

@@ -19,7 +19,7 @@ Governance and methodology are built in, not bolted on:
   conflict detection, and parallel execution of independent work — a blocked task
   never stops unrelated tasks.
 
-## Status (v0.22.9) — what is actually implemented and verified
+## Status (v0.22.33) — what is actually implemented and verified
 
 Implemented and verified:
 
@@ -215,7 +215,7 @@ Not implemented (planned, not claimed):
 ## Quick start
 
 ```sh
-go build -o dist/praxion ./cmd/praxion   # requires Go 1.24+ (SQLite is embedded)
+go build -o dist/praxion ./cmd/praxion   # requires Go 1.26+ (SQLite is embedded)
 cd your-project-dir
 praxion init
 P=$(praxion project create --name myproj --objective "Ship the thing")
@@ -277,6 +277,17 @@ Model configuration lives in `.praxion/models.json` (providers with
 window, and per-1K costs). Provider API keys are read from environment
 variables named there; they are never stored in the workspace.
 
+Prompt cache optimization: system/harness instructions and provisioned skills
+are compiled into a deterministic stable system prefix (`prompt_stable_hash` in
+evidence), separate from the dynamic user task prompt. Providers opt in to explicit
+cache control with `"prompt_cache": "anthropic"` (adds `cache_control:
+ephemeral` to the system block) or `"prompt_cache": "openai"` (automatic
+prefix caching; no request field). Cached usage is read only when the provider
+reports it (`prompt_tokens_details.cached_tokens`, or Anthropic cache-read/
+creation fields); an optional `cache_cost_per_1k_in` profile price computes
+cache savings. When no cache metrics are reported, none are invented. Live
+provider-side cache hits are not verified without real provider credentials.
+
 REST API (when `praxion serve` is running; set PRAXION_API_TOKEN to require
 `Authorization: Bearer <token>`):
 
@@ -304,7 +315,7 @@ Exit codes: `0` success, `1` error, `2` no-progress termination or usage error.
 
 ## Architecture
 
-Modular monolith in Go (stdlib only):
+Modular monolith in Go (stdlib plus the embedded SQLite driver):
 
 ```
 cmd/praxion/          CLI entry point

@@ -295,3 +295,32 @@ func TestReconcileEmptyExistingTitleDoesNotMatchEverything(t *testing.T) {
 		t.Fatalf("empty existing title must not reject real items: accepted=%d rejected=%d", len(r.Accepted), len(r.Rejected))
 	}
 }
+
+func TestRiskClassMapping(t *testing.T) {
+	cases := map[string]string{"LOW": "R1", "MEDIUM": "R2", "HIGH": "R3", "R0": "R0", "R2": "R2", "": "R1"}
+	for in, want := range cases {
+		if got := discovery.RiskClass(in); got != want {
+			t.Fatalf("RiskClass(%q)=%q want %q", in, got, want)
+		}
+	}
+	// Backlog items must carry R-classes; discovery words are rejected.
+	item := discovery.BacklogItem{ID: "b", ProjectID: "p", Title: "t", Priority: 1, State: discovery.BacklogStateBacklog, Risk: "HIGH"}
+	if err := discovery.ValidateBacklogItem(item); err == nil {
+		t.Fatal("HIGH must not be accepted as a backlog risk class")
+	}
+	item.Risk = "R3"
+	if err := discovery.ValidateBacklogItem(item); err != nil {
+		t.Fatalf("R3 must be valid: %v", err)
+	}
+}
+
+func TestReconcileUpdatesInputStatuses(t *testing.T) {
+	items := []discovery.DiscoveryItem{
+		{ID: "d1", Title: "Existing Task", Description: "d", Category: discovery.CatRequirement, Observations: []string{}, Confidence: 0.9, Impact: discovery.ImpactHigh, Risk: discovery.RiskLow, Status: discovery.DiscStatusProposed},
+		{ID: "d2", Title: "Fresh Work", Description: "d", Category: discovery.CatRequirement, Observations: []string{}, Confidence: 0.9, Impact: discovery.ImpactHigh, Risk: discovery.RiskLow, Status: discovery.DiscStatusProposed},
+	}
+	discovery.Reconcile(items, []discovery.SimpleTask{{ID: "t1", Title: "Existing Task"}}, nil)
+	if items[0].Status != discovery.DiscStatusDuplicate || items[1].Status != discovery.DiscStatusAccepted {
+		t.Fatalf("reconcile must persist statuses on the input slice: %+v", items)
+	}
+}

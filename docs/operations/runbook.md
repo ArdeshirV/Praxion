@@ -2,7 +2,7 @@
 
 ## Requirements
 
-- Go 1.24+ (build); the SQLite driver is embedded (`modernc.org/sqlite`), no
+- Go 1.26+ (build); the SQLite driver is embedded (`modernc.org/sqlite`), no
   `sqlite3` binary is required at runtime; POSIX shell for task commands that
   use `sh -c` on Unix.
 
@@ -90,4 +90,5 @@ trusted local network (use a reverse proxy for anything beyond that).
 - Parallelism is conflict-aware, not a work-stealing queue: conflicting tasks
   run in later rounds of the same cycle.
 - `MaxRetries` counts additional attempts after the first failure (a task with
-  `max_retries: 2` may run up to 3 times within one cycle before staying FAILED).
+  `max_retries: 2` may run up to 3 times within one cycle, then stays BLOCKED
+  for intervention — never FAILED).

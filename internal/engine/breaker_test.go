@@ -257,3 +257,23 @@ func TestAuthFailureFallsBackToAuthorizedProvider(t *testing.T) {
 		t.Fatalf("expected authorized fallback to complete task: reports=%+v backup=%d", reports, backupCalls)
 	}
 }
+
+func TestDiscoveryFailureOpensPersistentBreaker(t *testing.T) {
+	var calls int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&calls, 1)
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer ts.Close()
+	e, p, _ := modelEngine(t, ts)
+	for i := 0; i < 4; i++ {
+		_, _, _ = e.DiscoverAndPersist(context.Background(), p, "fake-model")
+	}
+	if n := atomic.LoadInt32(&calls); n != 3 {
+		t.Fatalf("shared circuit must open after threshold (3) failures and deny the 4th; calls=%d", n)
+	}
+	st, _, _ := e.Store.Load()
+	if ph := st.Providers["fake"]; ph.State == "" {
+		t.Fatalf("provider health not persisted: %+v", st.Providers)
+	}
+}

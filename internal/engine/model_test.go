@@ -170,8 +170,11 @@ func TestModelTaskSkillProvisioning(t *testing.T) {
 			} `json:"messages"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&req)
-		if len(req.Messages) > 0 {
-			sawPrompt = req.Messages[0].Content
+		for _, m := range req.Messages {
+			if sawPrompt != "" {
+				sawPrompt += "\n"
+			}
+			sawPrompt += m.Content
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"ok"}}],"usage":{"prompt_tokens":10,"completion_tokens":5}}`))
@@ -809,7 +812,8 @@ func TestAutofixPrecheckAcceptsAlreadyFixedWorkspace(t *testing.T) {
 	problem, _ := e.Store.CreateProblem(core.Problem{ProjectID: p, Title: "Mul wrong", Severity: "HIGH"})
 	task, _ := e.Store.PromoteProblem(problem.ID, core.Task{
 		Mode: "autofix", Model: "fake-model", Workspace: dir, TimeoutSeconds: 120,
-		Prompt: "Fix Mul", Verify: []string{"go", "test", "./..."},
+		Retries: 1, // a prior interrupted attempt
+		Prompt:  "Fix Mul", Verify: []string{"go", "test", "./..."},
 	}, dir, true)
 	reports, err := e.RunOnce(context.Background(), p, false)
 	if err != nil {
@@ -866,5 +870,176 @@ func TestModelDrivenDryRunIsReadOnly(t *testing.T) {
 	}
 	if planned != 1 {
 		t.Fatalf("expected the ready task planned, reports=%+v", reports)
+	}
+}
+
+// A fresh autofix task must not be certified VERIFIED from a pre-existing
+// passing verify command: no fix was attempted for its stated objective.
+func TestAutofixFreshTaskDoesNotTrustPreExistingVerification(t *testing.T) {
+	dir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module d\n\ngo 1.24\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(dir, "calc.go"), []byte("package d\n\nfunc Mul(a, b int) int { return a * b }\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(dir, "calc_test.go"), []byte("package d\n\nimport \"testing\"\n\nfunc TestMul(t *testing.T) { if Mul(3, 4) != 12 { t.Fatal(\"bad\") } }\n"), 0o644)
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer ts.Close()
+	e, p, _ := modelEngine(t, ts)
+	if err := e.Store.Update("Setup", func(st *core.State) error {
+		pr := st.Projects[p]
+		pr.Workspace = dir
+		pr.Model = "fake-model"
+		st.Projects[p] = pr
+		delete(st.Tasks, "t_model")
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	problem, _ := e.Store.CreateProblem(core.Problem{ProjectID: p, Title: "Mul wrong", Severity: "HIGH"})
+	task, _ := e.Store.PromoteProblem(problem.ID, core.Task{
+		Mode: "autofix", Model: "fake-model", Workspace: dir, TimeoutSeconds: 120,
+		Prompt: "Fix Mul", Verify: []string{"go", "test", "./..."},
+	}, dir, true)
+	reports, _ := e.RunOnce(context.Background(), p, false)
+	for _, r := range reports {
+		if r.TaskID == task.ID && r.Outcome == "COMPLETED" {
+			t.Fatalf("fresh task without an attempt must not complete VERIFIED: %+v", reports)
+		}
+	}
+}
+
+func TestRunModelDrivenCycleRespectsOperatingModes(t *testing.T) {
+	calls := 0
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer ts.Close()
+	e, p, _ := modelEngine(t, ts)
+	if err := e.Store.Update("Setup", func(st *core.State) error {
+		pr := st.Projects[p]
+		pr.Model = "fake-model"
+		pr.Mode = "OBSERVE"
+		del := []string{}
+		_ = del
+		delete(st.Tasks, "t_model")
+		st.Projects[p] = pr
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.RunModelDrivenCycle(context.Background(), p, false); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 0 {
+		t.Fatalf("OBSERVE mode must not call the model: calls=%d", calls)
+	}
+}
+
+func TestDiscoveryDropsInvalidModelItems(t *testing.T) {
+	ts := fakeProvider(t, `{"items":[{"id":"d1","title":"Valid item","description":"ok","category":"defect","observations":[],"confidence":0.5,"impact":"LOW","risk":"LOW"},{"id":"d2","title":"","description":"bad","category":"nope","observations":[],"confidence":9,"impact":"X","risk":"Y"}]}`)
+	e, p, _ := modelEngine(t, ts)
+	items, _, err := e.DiscoverAndPersist(context.Background(), p, "fake-model")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 || items[0].Title != "Valid item" {
+		t.Fatalf("invalid item persisted: %+v", items)
+	}
+	bl, _ := e.Store.GetBacklogItems(p, nil)
+	if len(bl) != 1 || bl[0].Risk != "R1" {
+		t.Fatalf("backlog risk must be an R class: %+v", bl)
+	}
+}
+
+func TestModelOutputPathRejectsSymlinkEscape(t *testing.T) {
+	ws := t.TempDir()
+	outside := t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(ws, "link")); err != nil {
+		t.Skipf("symlink unsupported: %v", err)
+	}
+	if err := ensureInsideWorkspace(ws, filepath.Join(ws, "link")); err == nil {
+		t.Fatal("symlink escape must be rejected")
+	}
+	if err := ensureInsideWorkspace(ws, filepath.Join(ws, "sub")); err != nil {
+		// sub does not exist yet; create it
+		if mkErr := os.MkdirAll(filepath.Join(ws, "sub"), 0o755); mkErr != nil {
+			t.Fatal(mkErr)
+		}
+		if err := ensureInsideWorkspace(ws, filepath.Join(ws, "sub")); err != nil {
+			t.Fatalf("inside path rejected: %v", err)
+		}
+	}
+}
+
+func TestModelTaskStablePromptHashAcrossDynamicContent(t *testing.T) {
+	var body []struct {
+		Messages []struct {
+			Role    string `json:"role"`
+			Content string `json:"content"`
+		} `json:"messages"`
+	}
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Messages []struct {
+				Role    string `json:"role"`
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		body = append(body, req)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"ok"}}],"usage":{"prompt_tokens":10,"completion_tokens":5}}`))
+	}))
+	defer ts.Close()
+	e, p, _ := modelEngine(t, ts)
+	skillRoot := filepath.Join(t.TempDir(), "skills")
+	writeSkillFile(t, skillRoot)
+	e.SkillRoots = []string{skillRoot}
+	err := e.Store.Update("TaskUpdated", func(st *core.State) error {
+		task := st.Tasks["t_model"]
+		task.SkillNames = []string{"demo-skill"}
+		task.Prompt = "dynamic task one"
+		st.Tasks["t_model"] = task
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.RunOnce(context.Background(), p, false); err != nil {
+		t.Fatal(err)
+	}
+	// second task with different dynamic prompt but same stable skills
+	err = e.Store.Update("TaskUpdated2", func(st *core.State) error {
+		task := st.Tasks["t_model"]
+		task.State = "READY"
+		task.Prompt = "dynamic task two"
+		st.Tasks["t_model"] = task
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.RunOnce(context.Background(), p, false); err != nil {
+		t.Fatal(err)
+	}
+	if len(body) != 2 || len(body[0].Messages) != 2 {
+		t.Fatalf("expected system+user messages twice: %+v", body)
+	}
+	if body[0].Messages[0].Content != body[1].Messages[0].Content {
+		t.Fatalf("stable system prefix changed across tasks")
+	}
+	if body[0].Messages[1].Content == body[1].Messages[1].Content {
+		t.Fatalf("dynamic user content must differ")
+	}
+	st, _, _ := e.Store.Load()
+	foundHash := false
+	for _, ev := range st.Evidence {
+		if strings.Contains(ev.Limitations, "prompt_stable_hash=") {
+			foundHash = true
+		}
+	}
+	if !foundHash {
+		t.Fatal("evidence must record stable prompt hash and cache report state")
 	}
 }

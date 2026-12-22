@@ -4,12 +4,13 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"strings"
 	"time"
 
 	"praxion/internal/discovery"
 )
 
-const Version = "0.21.3"
+const Version = "0.22.33"
 
 type Project struct {
 	ID           string  `json:"id"`
@@ -201,6 +202,28 @@ var problemTransitions = map[string][]string{
 
 // ProblemReopened is the state used when a resolved/verified problem regresses.
 func ProblemReopened() string { return "READY" }
+
+// ValidateProblem normalizes and checks problem risk and severity so a
+// malformed risk string cannot bypass R2/R3 approval when promoted to a task.
+func ValidateProblem(p *Problem) error {
+	p.Risk = strings.ToUpper(strings.TrimSpace(p.Risk))
+	if p.Risk == "" {
+		p.Risk = "R1"
+	}
+	if !ValidRisk(p.Risk) {
+		return fmt.Errorf("invalid problem risk %q (expected R0..R3)", p.Risk)
+	}
+	p.Severity = strings.ToUpper(strings.TrimSpace(p.Severity))
+	if p.Severity == "" {
+		p.Severity = "MEDIUM"
+	}
+	switch p.Severity {
+	case "LOW", "MEDIUM", "HIGH", "CRITICAL":
+	default:
+		return fmt.Errorf("invalid problem severity %q (expected LOW, MEDIUM, HIGH, CRITICAL)", p.Severity)
+	}
+	return nil
+}
 
 // TransitionProblem moves a problem to a new status when the transition is
 // allowed by the lifecycle. RESOLVED requires the problem to have been

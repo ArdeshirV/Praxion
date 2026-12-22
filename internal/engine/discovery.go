@@ -20,9 +20,12 @@ func (e Engine) DiscoverAndPersist(ctx context.Context, projectID, modelName str
 	if err != nil {
 		return nil, models.ChatResult{}, err
 	}
-	_, ok := st.Projects[projectID]
+	proj, ok := st.Projects[projectID]
 	if !ok {
 		return nil, models.ChatResult{}, fmt.Errorf("project %s not found", projectID)
+	}
+	if !modeAllowsWork(core.EffectiveMode(proj)) {
+		return nil, models.ChatResult{}, fmt.Errorf("project mode %s does not permit discovery", core.EffectiveMode(proj))
 	}
 
 	if err := e.checkModelBudget(projectID); err != nil {
@@ -43,15 +46,26 @@ func (e Engine) DiscoverAndPersist(ctx context.Context, projectID, modelName str
 		}
 	}
 
-	// Use model router to discover work
-	items, chatRes, err := e.Router.DiscoverWork(ctx, modelName, projectContext, observations)
+	// Use the persistent-breaker router so provider failures are recorded in
+	// the shared circuit state, like model execution and fallback.
+	router := e.router()
+	if router == nil {
+		return nil, models.ChatResult{}, fmt.Errorf("model router not configured (provide .praxion/models.json)")
+	}
+	items, chatRes, err := router.DiscoverWork(ctx, modelName, projectContext, observations)
 	if err != nil {
 		return nil, models.ChatResult{}, err
 	}
 	_ = e.Store.RecordProjectSpend(projectID, chatRes.Cost)
-	for i := range items {
-		items[i].ProjectID = projectID
+	valid := make([]discovery.DiscoveryItem, 0, len(items))
+	for _, item := range items {
+		item.ProjectID = projectID
+		if perr := discovery.ValidateDiscoveryItem(item); perr != nil {
+			continue
+		}
+		valid = append(valid, item)
 	}
+	items = valid
 
 	// Reconcile with existing tasks and backlog
 	existingTasks := e.getSimpleTasks(st, projectID)
@@ -89,7 +103,7 @@ func (e Engine) DiscoverAndPersist(ctx context.Context, projectID, modelName str
 			Origin:       "discovery",
 			Severity:     severityFromImpact(item.Impact),
 			Priority:     100,
-			Risk:         riskClassFromDiscovery(item.Risk),
+			Risk:         discovery.RiskClass(item.Risk),
 			Acceptance:   strings.Join(item.AcceptanceCriteria, "; "),
 			EvidenceRefs: item.EvidenceRefs,
 		}); perr == nil {
@@ -116,6 +130,9 @@ func (e Engine) PrioritizeBacklog(ctx context.Context, projectID, modelName stri
 	p, ok := st.Projects[projectID]
 	if !ok {
 		return nil, models.ChatResult{}, fmt.Errorf("project %s not found", projectID)
+	}
+	if !modeAllowsWork(core.EffectiveMode(p)) {
+		return nil, models.ChatResult{}, fmt.Errorf("project mode %s does not permit prioritization", core.EffectiveMode(p))
 	}
 
 	backlogItems, err := e.Store.GetBacklogItems(projectID, []string{discovery.BacklogStateBacklog, discovery.BacklogStateReady})
@@ -147,22 +164,41 @@ func (e Engine) PrioritizeBacklog(ctx context.Context, projectID, modelName stri
 	// Collect constraints from project
 	constraints := e.collectConstraints(st, projectID)
 
-	results, chatRes, err := e.Router.PrioritizeItems(ctx, modelName, discItems, p.Objective, constraints)
+	router := e.router()
+	if router == nil {
+		return nil, models.ChatResult{}, fmt.Errorf("model router not configured (provide .praxion/models.json)")
+	}
+	results, chatRes, err := router.PrioritizeItems(ctx, modelName, discItems, p.Objective, constraints)
 	if err != nil {
 		return nil, models.ChatResult{}, err
 	}
 	_ = e.Store.RecordProjectSpend(projectID, chatRes.Cost)
 
-	// Apply priorities to backlog items
+	// Apply priorities to backlog items. Model output is untrusted: priorities
+	// are clamped to the valid 1..1000 range and results naming unknown items
+	// are ignored instead of aborting or corrupting the backlog.
+	byID := map[string]int{}
+	for i := range backlogItems {
+		byID[backlogItems[i].ID] = i
+		if backlogItems[i].DiscoveryItemID != "" {
+			byID[backlogItems[i].DiscoveryItemID] = i
+		}
+	}
 	for _, r := range results {
-		for i := range backlogItems {
-			if backlogItems[i].ID == r.ItemID || backlogItems[i].DiscoveryItemID == r.ItemID {
-				backlogItems[i].Priority = r.Priority
-				if err := e.Store.UpdateBacklogItem(&backlogItems[i]); err != nil {
-					return nil, models.ChatResult{}, fmt.Errorf("update backlog priority: %w", err)
-				}
-				break
-			}
+		idx, ok := byID[r.ItemID]
+		if !ok {
+			continue
+		}
+		prio := r.Priority
+		if prio < 1 {
+			prio = 1
+		}
+		if prio > 1000 {
+			prio = 1000
+		}
+		backlogItems[idx].Priority = prio
+		if err := e.Store.UpdateBacklogItem(&backlogItems[idx]); err != nil {
+			return nil, models.ChatResult{}, fmt.Errorf("update backlog priority: %w", err)
 		}
 	}
 
@@ -181,6 +217,12 @@ func (e Engine) DecomposeBacklogItem(ctx context.Context, projectID, modelName, 
 	backlogItem, err := e.Store.GetBacklogItem(backlogItemID)
 	if err != nil {
 		return discovery.DecompositionRecommendation{}, models.ChatResult{}, err
+	}
+	if backlogItem.ProjectID != projectID {
+		return discovery.DecompositionRecommendation{}, models.ChatResult{}, fmt.Errorf("backlog item %s does not belong to project %s", backlogItemID, projectID)
+	}
+	if proj, ok := st.Projects[projectID]; ok && !modeAllowsWork(core.EffectiveMode(proj)) {
+		return discovery.DecompositionRecommendation{}, models.ChatResult{}, fmt.Errorf("project mode %s does not permit decomposition", core.EffectiveMode(proj))
 	}
 
 	// Find the original discovery item for context
@@ -210,7 +252,11 @@ func (e Engine) DecomposeBacklogItem(ctx context.Context, projectID, modelName, 
 		return discovery.DecompositionRecommendation{}, models.ChatResult{}, err
 	}
 	projectContext := e.buildProjectContext(st, projectID)
-	rec, chatRes, err := e.Router.DecomposeWork(ctx, modelName, discItem, projectContext)
+	router := e.router()
+	if router == nil {
+		return discovery.DecompositionRecommendation{}, models.ChatResult{}, fmt.Errorf("model router not configured (provide .praxion/models.json)")
+	}
+	rec, chatRes, err := router.DecomposeWork(ctx, modelName, discItem, projectContext)
 	if err != nil {
 		return discovery.DecompositionRecommendation{}, models.ChatResult{}, err
 	}
@@ -259,11 +305,14 @@ func (e Engine) DecomposeBacklogItem(ctx context.Context, projectID, modelName, 
 			}
 		}
 	}
+	if len(subprojects) > 12 {
+		return rec, chatRes, fmt.Errorf("invalid decomposition recommendation: %d subprojects exceeds bound 12", len(subprojects))
+	}
 	if err := e.Store.Update("SubprojectCreated", func(st *core.State) error {
 		for _, sp := range subprojects {
 			st.Subprojects[sp.ID] = sp
 		}
-		return nil
+		return core.Validate(*st)
 	}); err != nil {
 		return rec, chatRes, fmt.Errorf("create subprojects: %w", err)
 	}
@@ -361,101 +410,22 @@ func (e Engine) GetAvailableWorkers() ([]discovery.WorkerProfile, error) {
 	return available, nil
 }
 
-// AssignBacklogItem assigns a backlog item to a worker.
+// AssignBacklogItem assigns a backlog item to a worker atomically (worker
+// availability/capacity, worker slot, assignment record and backlog link in
+// one journaled transaction).
 func (e Engine) AssignBacklogItem(workerID, backlogItemID, subprojectID string) (*discovery.Assignment, error) {
-	worker, err := e.Store.GetWorkerProfile(workerID)
-	if err != nil {
-		return nil, fmt.Errorf("worker not found: %w", err)
-	}
-	backlogItem, err := e.Store.GetBacklogItem(backlogItemID)
-	if err != nil {
-		return nil, fmt.Errorf("backlog item not found: %w", err)
-	}
-
-	if worker.CurrentLoad >= worker.MaxLoad {
-		return nil, fmt.Errorf("worker %s at max load", workerID)
-	}
-
-	if backlogItem.State != discovery.BacklogStateBacklog && backlogItem.State != discovery.BacklogStateReady {
-		return nil, fmt.Errorf("backlog item not assignable: state=%s", backlogItem.State)
-	}
-
-	assignment := &discovery.Assignment{
-		ID:            core.ID("asg"),
-		WorkerID:      workerID,
-		BacklogItemID: backlogItemID,
-		SubprojectID:  subprojectID,
-		AssignedAt:    time.Now().UTC(),
-		Status:        "ASSIGNED",
-	}
-
-	if err := e.Store.SaveAssignment(assignment); err != nil {
-		return nil, err
-	}
-
-	// Update worker load
-	worker.CurrentLoad++
-	worker.Status = "BUSY"
-	if err := e.Store.SaveWorkerProfile(worker); err != nil {
-		return nil, err
-	}
-
-	// Update backlog item
-	backlogItem.State = discovery.BacklogStateAssigned
-	backlogItem.AssignedWorker = workerID
-	backlogItem.AssignedSubproject = subprojectID
-	backlogItem.UpdatedAt = time.Now().UTC()
-	if err := e.Store.UpdateBacklogItem(backlogItem); err != nil {
-		return nil, err
-	}
-
-	return assignment, nil
+	return e.Store.AssignBacklogToWorker(workerID, backlogItemID, subprojectID, e.workerStaleAfter())
 }
 
-// Heartbeat updates worker last heartbeat.
+// Heartbeat updates worker last heartbeat without clobbering load/status.
 func (e Engine) Heartbeat(workerID string) error {
-	worker, err := e.Store.GetWorkerProfile(workerID)
-	if err != nil {
-		return err
-	}
-	worker.LastHeartbeat = time.Now().UTC()
-	return e.Store.SaveWorkerProfile(worker)
+	return e.Store.TouchWorkerHeartbeat(workerID)
 }
 
-// CompleteAssignment marks an assignment as completed.
+// CompleteAssignment marks an assignment completed atomically: assignment,
+// worker slot release and linked backlog completion in one transaction.
 func (e Engine) CompleteAssignment(assignmentID, evidenceID string) error {
-	assignment, err := e.Store.GetAssignment(assignmentID)
-	if err != nil {
-		return err
-	}
-	now := time.Now().UTC()
-	assignment.Status = "COMPLETED"
-	assignment.CompletedAt = &now
-	assignment.EvidenceID = evidenceID
-	if err := e.Store.SaveAssignment(assignment); err != nil {
-		return err
-	}
-
-	// Update worker load
-	worker, err := e.Store.GetWorkerProfile(assignment.WorkerID)
-	if err == nil {
-		worker.CurrentLoad--
-		if worker.CurrentLoad == 0 {
-			worker.Status = "AVAILABLE"
-		}
-		e.Store.SaveWorkerProfile(worker)
-	}
-
-	// Update backlog item
-	backlogItem, err := e.Store.GetBacklogItem(assignment.BacklogItemID)
-	if err == nil {
-		backlogItem.State = discovery.BacklogStateCompleted
-		backlogItem.CompletedAt = &now
-		backlogItem.UpdatedAt = now
-		e.Store.UpdateBacklogItem(backlogItem)
-	}
-
-	return nil
+	return e.Store.CompleteAssignmentAtomically(assignmentID, evidenceID)
 }
 
 // Helper methods
@@ -595,20 +565,6 @@ func (e Engine) updateCircularDiscovery(projectID string, result discovery.Recon
 		ctx.CurrentMilestone = fmt.Sprintf("Discovery added %d backlog item(s)", len(result.NewBacklog))
 	}
 	_ = circular.SaveContext(e.CircularRoot(), ctx)
-}
-
-// riskClassFromDiscovery maps discovery risk (LOW/MEDIUM/HIGH) to a Praxion
-// risk class: low -> R1 (reversible local), medium -> R2 (significant side
-// effects), high -> R3 (high impact).
-func riskClassFromDiscovery(risk string) string {
-	switch strings.ToUpper(risk) {
-	case "HIGH", "R3":
-		return "R3"
-	case "MEDIUM", "R2":
-		return "R2"
-	default:
-		return "R1"
-	}
 }
 
 // severityFromImpact maps a discovery impact level to a problem severity.

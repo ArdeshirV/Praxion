@@ -12,6 +12,7 @@ import (
 	"praxion/internal/fixer"
 	"praxion/internal/harness"
 	"praxion/internal/inspection"
+	"praxion/internal/models"
 )
 
 // runAutoFixTask asks the model to propose full-file edits for a defect in the
@@ -38,18 +39,23 @@ func (e Engine) runAutoFixTask(ctx context.Context, t core.Task, projectID strin
 	// workspace in a verifying state, accept it without calling the model
 	// (completed work is not repeated, and a partial fix is not reverted).
 	runner := harness.Local{}
-	pre := runner.Run(ctx, harness.Package{
-		ID: t.ID + "-autofix-precheck", Command: verifyCmd, Workspace: ws, TimeoutSeconds: t.TimeoutSeconds,
-	})
-	if ctx.Err() == nil && pre.ExitCode == 0 {
-		return core.Evidence{
-			ID: core.ID("ev"), ProjectID: projectID, TaskID: t.ID,
-			Claim:  "Workspace verification already passes (fix already applied)",
-			Source: "autofix:precheck", Level: "E2", Outcome: "PASS",
-			Output: pre.Output, Environment: runtime.GOOS + "/" + runtime.GOARCH,
-			Limitations: "verification passed without a new model-proposed edit (recovers an interrupted autofix)",
-			At:          time.Now().UTC(),
-		}, nil
+	// Only a task with a recorded prior attempt can be "already fixed" by an
+	// interrupted autofix. A fresh task whose verify already passes must not
+	// be certified VERIFIED without an attempt at the stated objective.
+	if t.Retries > 0 {
+		pre := runner.Run(ctx, harness.Package{
+			ID: t.ID + "-autofix-precheck", Command: verifyCmd, Workspace: ws, TimeoutSeconds: t.TimeoutSeconds,
+		})
+		if ctx.Err() == nil && pre.ExitCode == 0 {
+			return core.Evidence{
+				ID: core.ID("ev"), ProjectID: projectID, TaskID: t.ID,
+				Claim:  "Workspace verification already passes (fix already applied)",
+				Source: "autofix:precheck", Level: "E2", Outcome: "PASS",
+				Output: pre.Output, Environment: runtime.GOOS + "/" + runtime.GOARCH,
+				Limitations: "verification passed without a new model-proposed edit (recovers an interrupted autofix)",
+				At:          time.Now().UTC(),
+			}, nil
+		}
 	}
 	if err := e.checkModelBudget(projectID); err != nil {
 		return core.Evidence{}, err
@@ -67,11 +73,15 @@ func (e Engine) runAutoFixTask(ctx context.Context, t core.Task, projectID strin
 	if b, _, _, berr := e.Store.ProjectBudget(projectID); berr == nil && b > 0 {
 		est := e.estimateModelCost(t.Model, t.Prompt)
 		if err := e.Store.ReserveBudget(projectID, est); err != nil {
-			return core.Evidence{}, err
+			return core.Evidence{}, models.BudgetFailure(err.Error())
 		}
 		reserved, budgeted = est, true
 	}
-	prop, chatRes, err := e.Router.ProposeFix(ctx, t.Model, t.Prompt, sb.String())
+	router := e.router()
+	if router == nil {
+		return core.Evidence{}, fmt.Errorf("model router not configured")
+	}
+	prop, chatRes, err := router.ProposeFix(ctx, t.Model, t.Prompt, sb.String())
 	if err != nil {
 		if budgeted {
 			_ = e.Store.ReconcileBudget(projectID, reserved, 0)
@@ -110,7 +120,7 @@ func (e Engine) runAutoFixTask(ctx context.Context, t core.Task, projectID strin
 		ID: core.ID("ev"), ProjectID: projectID, TaskID: t.ID,
 		Claim:  "Model-proposed fix applied and workspace verification passed",
 		Source: "autofix:" + t.Model + " edits=" + strings.Join(changed, ","),
-		Level:  "E2", Outcome: "PASS",
+		Level:  "E2", Outcome: "PASS", Classification: "VERIFIED",
 		Output:      prop.Rationale + "\n--- verify ---\n" + vres.Output,
 		Environment: runtime.GOOS + "/" + runtime.GOARCH,
 		Limitations: "model output validated (workspace paths, text, size) and verified by the task verify command; not reviewed by a human",
@@ -142,7 +152,7 @@ func (e Engine) AutoPromoteProblems(projectID string) ([]string, error) {
 	if strings.TrimSpace(p.Workspace) == "" || strings.TrimSpace(p.Model) == "" {
 		return nil, nil
 	}
-	if p.Mode != "AUTONOMOUS_EXECUTION" && p.Mode != "MODEL_DRIVEN" {
+	if mode := core.EffectiveMode(p); mode != "AUTONOMOUS_EXECUTION" && mode != "MAINTENANCE" {
 		return nil, nil
 	}
 	if e.Router == nil {
@@ -174,7 +184,7 @@ func (e Engine) AutoPromoteProblems(projectID string) ([]string, error) {
 		task, perr := e.Store.PromoteProblem(pr.ID, core.Task{
 			Mode: "autofix", Model: p.Model, Workspace: p.Workspace,
 			Prompt: fmt.Sprintf("Fix this problem:\nTitle: %s\nDescription: %s\nRoot cause: %s\nAcceptance: %s", pr.Title, pr.Description, pr.RootCause, pr.Acceptance),
-			Verify: verify, Risk: "R1", TimeoutSeconds: 600,
+			Verify: verify, Risk: pr.Risk, TimeoutSeconds: 600,
 		}, e.CircularRoot(), true)
 		if perr != nil {
 			continue

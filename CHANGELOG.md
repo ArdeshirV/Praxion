@@ -1,5 +1,390 @@
 # Changelog
 
+## 0.22.33 — 2026-12-22
+
+### Fixed — MODEL-2 / SELF-1 acceptance cycle
+- Cache usage parsing uses present-vs-absent fields (pointer JSON fields):
+  an explicitly reported `cached_tokens: 0` is treated as a reported cache
+  miss, while absent cache fields stay unreported. Anthropic cache-read and
+  cache-creation tokens are totaled into input exactly once; only cache reads
+  receive the discounted `cache_cost_per_1k_in` price.
+- Prompt component changes invalidate the stable prefix hash; dynamic-only
+  changes keep it identical (regression tests).
+- `internal/inspection` marker scanning is restricted to source files and to
+  markers inside comments, eliminating false TODO/FIXME problems harvested
+  from docs, string literals, test fixtures and the scanner's own marker
+  list.
+- Timeout/failed command evidence no longer claims "exited with status 0";
+  the claim reports the actual exit/error state.
+- Self-management verified through real CLI: project registered, inspection
+  findings persisted, requirement + task executed with VERIFIED evidence,
+  crash interruption recovered without repeating the mutation
+  (`completed-before-crash`), Circular context updated and validated.
+
+
+
+### Added — provider-aware prompt cache optimization (MODEL-2)
+- Deterministic prompt compilation (`internal/models/prompt.go`): stable
+  components sorted by ID with content-hash deduplication and a stable prefix
+  hash, separate from the dynamic task prompt. Model tasks always send the
+  compiled stable prefix in the system role and the dynamic task in the user
+  role.
+- Provider-aware cache control: `Provider.PromptCache` (`openai` or
+  `anthropic`). Anthropic-configured providers receive `cache_control:
+  ephemeral` on the system block; OpenAI-compatible providers use automatic
+  prefix caching with no request field; other providers are unchanged.
+- Usage accounting parses provider-reported cache metrics
+  (`prompt_tokens_details.cached_tokens`, `cache_read_input_tokens`,
+  `cache_creation_input_tokens`), computes a hit ratio and, when
+  `cache_cost_per_1k_in` is configured, cache-adjusted cost and savings.
+  Unreported metrics remain zero and are marked `cache_reported=false` in
+  evidence; nothing is invented.
+- Evidence records `prompt_stable_hash` and cache telemetry (reported or not).
+- Tests cover deterministic prefix/dedup, provider cache controls, cache
+  metric/cost parsing and absence, and stable system prefix across tasks with
+  differing dynamic content.
+- Anthropic cache accounting totals input tokens as uncached prompt tokens +
+  cache creation + cache read, discounts only cache reads at
+  `cache_cost_per_1k_in` and bills cache creation at normal input price.
+- Provider `prompt_cache` values are validated at router construction
+  (`openai`, `anthropic`, or empty).
+
+
+### Fixed
+- `circular.ReconstructContext` reports `Workspace: HasWorkspace` instead of
+  the raw `DBExists` flag.
+
+### Self-management
+- Repository registered as project `praxion`; workspace inspection produced
+  persistent findings; requirement, task, VERIFIED evidence and Circular
+  context update/validate flows exercised through the actual CLI.
+
+## 0.22.31 — 2026-12-22
+
+### Fixed — twenty-fourth review cycle
+- `Store.SaveExecution` preserves previously recorded `output` and `result`
+  when a later partial update (e.g. crash reconciliation marking INTERRUPTED)
+  supplies them empty; regression test added.
+
+## 0.22.30 — 2026-12-22
+
+### Fixed — twenty-third review cycle
+- Workspace inspection and verification (CLI `inspect-workspace` /
+  `verify-workspace`, API `POST /projects/{id}/inspect` / `verify-workspace`)
+  are now gated by operating mode: OBSERVE/PLAN/REVIEW/RECOVERY no longer
+  persist findings or execute workspace build/test commands. Regression test
+  added.
+
+## 0.22.29 — 2026-12-22
+
+### Fixed — twenty-second review cycle
+- API `POST /executions` rejects negative `parallel`.
+- Problem `task_id` updates (CLI/API) validate the task exists and belongs to
+  the problem's project.
+- API journal `limit` parameter validated (`400` for non-numeric/negative,
+  capped at 500).
+- Harness tests assert output substrings instead of exact equality, avoiding
+  false failures when `-cover`-instrumented toolchains emit warnings.
+
+## 0.22.28 — 2026-12-22
+
+### Fixed — twenty-first review cycle
+- API `/projects/{id}/evidence` and MCP `praxion_task_list` /
+  `praxion_evidence_list` return ID-sorted results (remaining map-iteration
+  order sources), regression test added.
+
+## 0.22.27 — 2026-12-22
+
+### Fixed — twentieth review cycle
+- CLI `evidence add --task` validates the task exists and belongs to the
+  selected project (parity with the REST API, which already rejected foreign or
+  missing tasks).
+
+## 0.22.26 — 2026-12-22
+
+### Fixed — nineteenth review cycle
+- Manual state transitions to `COMPLETED` (CLI `task state` and API
+  `POST /tasks/{id}/state`) require a verified PASS evidence record for the
+  task (`classification == VERIFIED` or source `verification`); a client can no
+  longer declare completion without evidence. Regression test added.
+
+## 0.22.25 — 2026-12-22
+
+### Fixed — eighteenth review cycle
+- `praxion run/continue --parallel` rejects values < 1 instead of silently
+  clamping (parallelism is a resource bound, not a hint).
+- Verified model-cycle mode gating, verifier/autofix evidence truthfulness and
+  checkpoint restore validation against current state.
+
+## 0.22.24 — 2026-12-22
+
+### Fixed — seventeenth review cycle
+- Worker profile validation centralized (`discovery.ValidateWorkerProfile`)
+  and enforced by `Store.SaveWorkerProfile` (status enum, non-negative load,
+  `max_load` defaults, load <= max); worker list is validated on every save.
+- `POST /workers` clears a client-asserted `current_load` (load is owned by
+  slot claims/completion).
+
+## 0.22.23 — 2026-12-22
+
+### Fixed — sixteenth review cycle (hardening)
+- API JSON decoding rejects trailing data after the first JSON value and
+  bounds request bodies at 4 MiB (`http.MaxBytesReader`), preventing ambiguous
+  requests and memory exhaustion.
+- `praxion serve` sets `ReadTimeout` (30s) and `IdleTimeout` (120s) in addition
+  to `ReadHeaderTimeout`; no `WriteTimeout` so long execution/cycle requests
+  complete while their handlers remain context-bounded.
+- Regression tests for trailing JSON and oversized bodies.
+
+## 0.22.22 — 2026-12-22
+
+### Fixed — fifteenth review cycle (authorization / integrity)
+- `POST /projects/{id}/subprojects` no longer accepts a client-asserted
+  `integration` state; integration is recorded only by `IntegrateSubproject`
+  with evidence. `ValidateProject` now requires integration evidence (PASS
+  evidence carrying the subproject id) for any INTEGRATED subproject, so a
+  forged integration state cannot satisfy acceptance.
+- `POST /projects/{id}/backlog` clears client-supplied internal links
+  (`task_id`, `problem_id`, `discovery_item_id`), evidence refs, completion
+  timestamp and cost attribution; those remain Praxion-owned.
+- Model discovery, prioritization, decomposition (engine and API/CLI) are now
+  gated by operating mode: OBSERVE/PLAN/REVIEW/RECOVERY no longer spend model
+  budget or mutate state; decomposition verifies the backlog item belongs to
+  the project.
+
+## 0.22.21 — 2026-12-22
+
+### Fixed — fourteenth review cycle
+- API list endpoints (`/projects`, `/projects/{id}/subprojects`,
+  `/projects/{id}/requirements`, `/projects/{id}/tasks`) return deterministic
+  ID-sorted results instead of Go map iteration order; regression test added.
+
+## 0.22.20 — 2026-12-22
+
+### Fixed — thirteenth review cycle
+- `IntegrateSubproject` enforces subproject dependency order: a subproject
+  cannot be integrated while a declared dependency is not yet INTEGRATED
+  (previously only task-level dependencies gated execution, so an integration
+  could record PASS evidence out of order); duplicate integration of an
+  already-INTEGRATED subproject is refused.
+- `ValidateProject` flags any subproject marked INTEGRATED before its
+  dependency, so inconsistent historical state cannot pass acceptance.
+- `ValidateDiscoveryItem`/backlog validation remain enforced; all suites green.
+
+## 0.22.19 — 2026-12-22
+
+### Fixed — twelfth review cycle
+- `praxion init [dir]` honors the documented positional directory argument
+  (previously `praxion init some-dir` silently initialized the current
+  directory).
+- Persian README status heading synchronized with the release version.
+- `Engine.CircularRoot` now derives the workspace root correctly for both
+  `<root>/.praxion/praxion.db` and standalone store paths; previously a store
+  outside `.praxion` (tests/embedded use) resolved to the parent directory
+  (e.g. `/tmp`) and shared `.circular/context.json` across unrelated workspaces.
+
+## 0.22.18 — 2026-12-22
+
+### Fixed — eleventh review cycle
+- Worker/backlog assignment and completion are now atomic journaled
+  transactions (`Store.AssignBacklogToWorker`,
+  `Store.CompleteAssignmentAtomically`): worker availability/capacity, slot
+  claim, assignment record, backlog state and slot release can no longer
+  diverge on failure or concurrent writers; completion rejects unknown
+  evidence and validates subproject ownership.
+- Request-side context-window check is now applied to streamed and structured
+  model calls as well (previously only Chat), preventing oversized payloads
+  from being dispatched.
+- Prioritization output is treated as untrusted: priorities are clamped to
+  1..1000 and unknown item IDs are ignored rather than stored or aborting.
+- Runbook/CHANGELOG consistent with agent-failure != task-failure behaviour.
+
+## 0.22.17 — 2026-12-22
+
+### Fixed — tenth review cycle
+- `AutoPromoteProblems` inherits the problem's risk class instead of forcing
+  `R1`, so R2/R3 inspection defects are not silently made auto-runnable.
+- `POST /tasks` validates initial state (`DRAFT`/`READY`), non-negative
+  `max_retries` and `timeout_seconds`.
+- Manual evidence classification validated against the UREP enum in API/CLI.
+- Worker create validates status (`AVAILABLE`/`BUSY`/`OFFLINE`) and
+  `max_load >= 0`; CLI requires `--max-load > 0`.
+- Circular continuity summaries scope discovery/backlog/problem counts strictly
+  to the project (empty project id no longer leaks into another project).
+- MCP project list and API task list sorted deterministically.
+- Runbook corrected: exhausted retries leave a Task `BLOCKED`, never `FAILED`.
+
+## 0.22.16 — 2026-12-22
+
+### Fixed — ninth review cycle
+- Model discovery, prioritization, decomposition and autofix now call through
+  the engine's persistent breaker router (`e.router()`), so provider failures
+  update shared circuit state and are denied consistently.
+- `POST /projects` validates and resolves a supplied workspace directory.
+- `POST /evidence` rejects a `task_id` that does not belong to the project.
+
+## 0.22.15 — 2026-12-22
+
+### Fixed — eighth review cycle
+- Task creation rejects unknown execution modes (CLI/API) instead of silently
+  treating the task as a process command.
+- `SaveDiscoveryItems` validates every item (category, confidence, impact,
+  risk, status) before persistence.
+- `PromoteBacklogItem` rejects an explicit invalid task risk class.
+- Model decomposition recommendations are bounded to 12 subprojects and
+  persisted only when the resulting subproject graph validates.
+
+## 0.22.14 — 2026-12-22
+
+### Fixed — fifth review cycle
+- `PUT /projects/{id}/backlog/{item}` is now a partial update merging provided
+  fields onto the existing record; previously a partial PUT replaced the whole
+  item and erased `task_id`, `problem_id`, `discovery_item_id`, evidence and
+  timestamps.
+- `circular.ReconstructContext` no longer writes `.circular/context.json` as a
+  side effect of read-only `reconstruct`/`validate`; callers persist explicitly.
+  Reconstruction display now reports `HasWorkspace` instead of `DBExists`.
+- `discovery.RiskClass` preserves `R0` (was collapsed to `R1`).
+- `Router.Eligible` cost ceiling now rejects a model when either input or output
+  cost exceeds `MaxCostPer1K` (previously both had to exceed it).
+- `AssignBacklogItem` refuses offline/stale workers and treats `MaxLoad <= 0`
+  as 1; `CompleteAssignment` refuses double completion; `save` paths for
+  worker/backlog updates are validated.
+- `engine.Config.Validate` added; `praxion doctor` and `Open` reject invalid
+  config values (`parallelism < 0`, `no_progress_threshold < 1`, negative
+  retries/budget, malformed `worker_stale_after`).
+- `PUT /projects/{id}` rejects negative budget instead of silently ignoring it.
+- Worker heartbeat (CLI/API/engine) is now a targeted `TouchWorkerHeartbeat`
+  update that cannot overwrite concurrent load/status changes.
+- Approval decisions validate `approve|reject` (unknown values are 400).
+- Stuck-ASSIGNED reconciliation now always respects foreign-host ownership
+  before any worker-profile heuristic, so a globally stale/offline worker
+  profile cannot release a task actively executing on another host.
+- No-progress reset applies to every CLI command except `continue` (including
+  `run`).
+- Top-level (no-subproject) COMPLETED tasks now require PASS evidence in
+  `ValidateProject`, matching subproject tasks.
+- Integration of a subproject is refused once the project is ACCEPTED.
+- `core.Validate` rejects persisted tasks with invalid state or non-R risk
+  class, so corrupt/injected state is caught by Doctor and all mutations.
+- `core.Validate` also validates subproject integrity (existing project,
+  dependency references within the same project, no dependency cycles), and
+  subproject creation (CLI/API) runs the full validator.
+- `fixer.Validate` traversal check uses `filepath.Separator` (consistent on
+  Windows) and rejects `..`-prefixed paths only as real parent segments.
+
+## 0.22.13 — 2026-12-22
+
+### Fixed — fourth review cycle
+- `GetBacklogItems` no longer leaks items whose `ProjectID` is empty when
+  filtering by a project (it previously treated empty as a wildcard).
+- `SaveBacklogItems` and `UpdateBacklogItem` validate backlog items (state,
+  priority, R-class risk) so malformed model/client data cannot become
+  authoritative state.
+- Any non-continuation CLI command now resets the no-progress counter of every
+  project with a nonzero counter, matching the Circular specification.
+- Negative project budgets rejected in CLI and API.
+- API engine carries skill roots (model tasks with skills via REST).
+- Problem risk/severity validation and normalization (`core.ValidateProblem`);
+  autofix promotion inherits the problem risk instead of downgrading to R1.
+- `inspection.ContextFiles` skips `.env.*` secret variants.
+- Model `output_path` rejects only true parent traversal.
+
+## 0.22.12 — 2026-12-22
+
+### Fixed — third review cycle
+- `discovery.Reconcile` now writes duplicate/rejected/accepted statuses back
+  onto the input slice (previously stored items kept PROPOSED while only the
+  result slices were correct); CLI discovery counts accepted items truthfully.
+- `skills.Find` validates the skill name before path joining (rejects
+  traversal like `../x`).
+- Manual evidence registration validates level (E1..E6) and outcome
+  (PASS/FAIL/NOT_RUN/NOT_APPLICABLE) in both API and CLI.
+- CLI `project create`, `requirement add`, `subproject create` print the new
+  ID only after the journaled transaction commits (no ID printed on failure).
+- Model-worker matching, cancelled-task validation parity, reassign guards and
+  parallelism clamp (see 0.22.11 notes) verified by new tests.
+- `problem promote --autofix` (CLI/API) no longer downgrades a problem's risk
+  class to R1; the problem risk is inherited so R2/R3 defects still require
+  approval.
+- API engine carries skill roots, so model tasks with skills work over REST.
+- Problem risk/severity validated and normalized (`core.ValidateProblem`) in
+  create/update paths; `PromoteProblem` rejects invalid task risk.
+- `inspection.ContextFiles` skips `.env.*` secret variants like `Inspect`.
+- Model `output_path` rejects only true parent traversal (`..` / `../`), not
+  filenames starting with `..`.
+
+## 0.22.11 — 2026-12-22
+
+### Fixed — second review cycle
+- API optional-body endpoints now reject malformed JSON instead of silently
+  proceeding with zero values (a broken `POST /tasks/{id}/approve` body could
+  have been treated as an approval).
+- `Router.ChatStream` now goes through the provider circuit breaker
+  (Allow/RecordSuccess/RecordFailure), matching Chat and StructuredOutput.
+- Stuck-ASSIGNED reconciliation records executor host/pid at assignment and
+  never releases a task whose executor process is alive in another run.
+- `CreateProblem` duplicate-open detection also excludes RESOLVED problems, so
+  a regression can be reopened after a fix.
+- Allow-listed workspace verification commands run with the minimal
+  environment (PATH/HOME/TMPDIR) — host credentials are not exposed to
+  workspace-controlled build/test processes.
+- `praxion init` preserves an existing `.praxion/config.json`.
+- Harness process-group test tolerates ESRCH race under `-race`.
+- README architecture note corrected: stdlib plus the embedded SQLite driver.
+- `Router.Compatible` no longer calls `Breaker.Allow` while merely enumerating
+  fallback candidates (that could consume the single HALF_OPEN probe or open a
+  provider circuit before the actual Chat call); the breaker stays enforced by
+  Chat itself.
+- Model-task output path containment now resolves symlinks, rejecting an
+  `output_path` whose directory escapes the task workspace via a symlink.
+- Executor infrastructure failures (workspace provisioning / execution record
+  write) move the logical Task RUNNING → WAITING with HARNESS_CRASH instead of
+  leaving it stuck RUNNING.
+- `praxion activate` resets the no-progress counter as the runbook promises.
+- Worker capability matching respects task mode/model (a model task is not
+  routed to a local-process worker for a different model).
+- Project validation counts CANCELLED tasks as satisfied (consistent with
+  IntegrateSubproject); `ReassignTask` rejects terminal/DRAFT tasks.
+- `selectBatch` clamps non-positive parallelism to 1.
+
+## 0.22.10 — 2026-12-22
+
+### Fixed — review cycle hardening
+- API `POST /tasks` no longer accepts a client-supplied `approved_digest`
+  (previously an unauthenticated request could self-approve an R2/R3 task);
+  risk values are validated to R0..R3 in API and CLI.
+- `core.Digest` excludes execution-attempt/runtime fields (retries, failure
+  kind, cooldown, continuation, executor pid/host/heartbeat) so a transient
+  failure no longer invalidates an approval of the unchanged task package.
+- `ASSISTED_EXECUTION` approval parity: CLI/API `approve` uses
+  `core.ApprovalRequired`, so R1 (and R2/R3) tasks can be approved in assisted
+  mode instead of being permanently blocked.
+- `core.Version` updated to `0.22.9` to match `VERSION`, README, `/health`,
+  `/capabilities` and MCP `serverInfo`.
+- Autofix precheck now only applies when the task has a recorded prior attempt
+  (`Retries > 0`); a fresh task whose verify command already passes is no
+  longer certified VERIFIED without any attempt.
+- Crash-recovered verified completion increments project progress and syncs
+  the linked backlog item/problem, preventing false no-progress and stale
+  records.
+- Execution argv persisted as a JSON array (legacy space-joined rows still
+  decode), preserving quoted arguments with spaces.
+- Model-driven cycle, workspace inspection and autofix promotion respect
+  operating modes (no model spend or mutation in OBSERVE/PLAN/REVIEW/RECOVERY).
+- Model discovery proposals are validated with `ValidateDiscoveryItem` before
+  persistence; discovery risk levels map to R classes for both backlog and
+  problem records (HIGH no longer bypasses R2/R3 approval).
+- Budget reservation failures in model/autofix tasks are classified QUOTA
+  (non-retryable recovery required) instead of blind retry.
+- Evidence records from execution, verification, model and autofix paths now
+  carry explicit `classification` (INFERRED/VERIFIED/UNKNOWN).
+- Circular context task/evidence counts are project-scoped; no hardcoded
+  revision in `last_known_state`.
+- Decomposition workspace-overlap check uses the OS path separator.
+- API `PUT /projects/{id}` stores the resolved workspace path; Bearer auth
+  requires the `Bearer ` prefix.
+
 ## 0.22.9 — 2026-12-21
 
 ### Verified — live real-provider autonomous engineering acceptance

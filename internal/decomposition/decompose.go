@@ -7,6 +7,7 @@ package decomposition
 
 import (
 	"fmt"
+	"path/filepath"
 	"sort"
 	"strings"
 
@@ -242,7 +243,7 @@ func workspaceOverlap(a, b string) bool {
 	if a == "" || b == "" {
 		return false
 	}
-	return a == b || strings.HasPrefix(a, b+string('/')) || strings.HasPrefix(b, a+string('/'))
+	return a == b || strings.HasPrefix(a, b+string(filepath.Separator)) || strings.HasPrefix(b, a+string(filepath.Separator))
 }
 
 func topoSort(ids []string, edges map[string]map[string]bool) ([]string, bool) {

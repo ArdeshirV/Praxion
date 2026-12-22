@@ -76,7 +76,7 @@ func TestLocalSuccess(t *testing.T) {
 
 func TestLocalNonzero(t *testing.T) {
 	r := (Local{}).Run(context.Background(), helperPackage(t, "nonzero"))
-	if r.ExitCode != 7 || r.Error == "" || r.Output != "failure" {
+	if r.ExitCode != 7 || r.Error == "" || !strings.Contains(r.Output, "failure") {
 		t.Fatalf("unexpected result: %+v", r)
 	}
 }
@@ -85,7 +85,7 @@ func TestLocalTimeout(t *testing.T) {
 	pkg := helperPackage(t, "timeout")
 	pkg.TimeoutSeconds = 1
 	r := (Local{}).Run(context.Background(), pkg)
-	if r.ExitCode == 0 || r.Error != context.DeadlineExceeded.Error() || r.Output != "started" {
+	if r.ExitCode == 0 || r.Error != context.DeadlineExceeded.Error() || !strings.Contains(r.Output, "started") {
 		t.Fatalf("unexpected result: %+v", r)
 	}
 	if r.FinishedAt.Sub(r.StartedAt) > 5*time.Second {

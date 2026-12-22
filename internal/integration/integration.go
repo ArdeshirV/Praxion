@@ -29,6 +29,7 @@ type SubprojectCheck struct {
 	Integration  string `json:"integration"`
 	Tasks        int    `json:"tasks"`
 	Completed    int    `json:"completed"`
+	Cancelled    int    `json:"cancelled"`
 	WithEvidence int    `json:"with_evidence"`
 }
 
@@ -45,9 +46,13 @@ func ValidateProject(st core.State, projectID string) Validation {
 	sort.Strings(subIDs)
 
 	hasEvidence := map[string]bool{}
+	integratedEvidence := map[string]bool{}
 	for _, ev := range st.Evidence {
 		if ev.ProjectID == projectID && ev.Outcome == "PASS" {
 			hasEvidence[ev.TaskID] = true
+			if ev.SubprojectID != "" {
+				integratedEvidence[ev.SubprojectID] = true
+			}
 		}
 	}
 
@@ -70,6 +75,7 @@ func ValidateProject(st core.State, projectID string) Validation {
 				}
 			case "CANCELLED":
 				// cancelled tasks are excluded from completion requirements
+				check.Cancelled++
 			default:
 				v.IncompleteTasks = append(v.IncompleteTasks, t.ID+": "+t.State)
 			}
@@ -77,12 +83,23 @@ func ValidateProject(st core.State, projectID string) Validation {
 		if check.Integration != "INTEGRATED" {
 			ready = false
 			v.Findings = append(v.Findings, fmt.Sprintf("subproject %s (%s) is %s: not integrated", id, sp.Name, sp.Integration))
+		} else if !integratedEvidence[id] {
+			ready = false
+			v.Findings = append(v.Findings, fmt.Sprintf("subproject %s (%s) is INTEGRATED without integration evidence", id, sp.Name))
+		} else {
+			for _, depID := range sp.Dependencies {
+				dep, ok := st.Subprojects[depID]
+				if !ok || dep.ProjectID != projectID || dep.Integration != "INTEGRATED" {
+					ready = false
+					v.Findings = append(v.Findings, fmt.Sprintf("subproject %s is integrated before its dependency %s", id, depID))
+				}
+			}
 		}
 		if check.Tasks == 0 {
 			ready = false
 			v.Findings = append(v.Findings, fmt.Sprintf("subproject %s (%s) has no tasks", id, sp.Name))
 		}
-		if check.Completed < check.Tasks {
+		if check.Completed+check.Cancelled < check.Tasks {
 			ready = false
 		}
 		v.Subprojects = append(v.Subprojects, check)
@@ -91,7 +108,17 @@ func ValidateProject(st core.State, projectID string) Validation {
 		ready = false
 	}
 	for _, t := range st.Tasks {
-		if t.ProjectID == projectID && t.SubprojectID == "" && t.State != "COMPLETED" && t.State != "CANCELLED" {
+		if t.ProjectID != projectID || t.SubprojectID != "" {
+			continue
+		}
+		switch t.State {
+		case "COMPLETED":
+			if !hasEvidence[t.ID] {
+				ready = false
+				v.Findings = append(v.Findings, fmt.Sprintf("task %s completed without PASS evidence", t.ID))
+			}
+		case "CANCELLED":
+		default:
 			v.IncompleteTasks = append(v.IncompleteTasks, t.ID+": "+t.State+" (no subproject)")
 			ready = false
 		}
@@ -139,8 +166,15 @@ func IntegrateSubproject(store core.Store, projectID, subprojectID string) (stri
 		if !ok || sp.ProjectID != projectID {
 			return fmt.Errorf("subproject %s not in project %s", subprojectID, projectID)
 		}
-		if _, ok := st.Projects[projectID]; !ok {
+		project, okp := st.Projects[projectID]
+		if !okp {
 			return fmt.Errorf("project %s not found", projectID)
+		}
+		if project.Acceptance == "ACCEPTED" {
+			return fmt.Errorf("project %s is already ACCEPTED; integration is frozen", projectID)
+		}
+		if sp.Integration == "INTEGRATED" {
+			return fmt.Errorf("subproject %s is already INTEGRATED", subprojectID)
 		}
 		hasEvidence := map[string]bool{}
 		for _, ev := range st.Evidence {
@@ -164,6 +198,15 @@ func IntegrateSubproject(store core.Store, projectID, subprojectID string) (stri
 			case "CANCELLED":
 			default:
 				unfinished = append(unfinished, t.ID+" ("+t.State+")")
+			}
+		}
+		for _, depID := range sp.Dependencies {
+			dep, ok := st.Subprojects[depID]
+			if !ok || dep.ProjectID != projectID {
+				return fmt.Errorf("subproject %s depends on unknown subproject %s", subprojectID, depID)
+			}
+			if dep.Integration != "INTEGRATED" {
+				return fmt.Errorf("subproject %s depends on %s which is %s: integrate the dependency first", subprojectID, depID, dep.Integration)
 			}
 		}
 		if total == 0 {

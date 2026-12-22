@@ -211,6 +211,9 @@ func DiscoverMetadata(path string) (Metadata, error) {
 
 // Find locates a skill by name across roots and loads its full content.
 func Find(name string, roots ...string) (Skill, error) {
+	if !ValidName(name) {
+		return Skill{}, fmt.Errorf("invalid skill name %q (lowercase letters, digits, hyphens)", name)
+	}
 	for _, root := range roots {
 		file := filepath.Join(root, name, "SKILL.md")
 		if _, err := os.Stat(file); err == nil {

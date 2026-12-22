@@ -298,6 +298,9 @@ func (e Engine) ReassignTask(taskID, reason string) (string, error) {
 	if !ok {
 		return "", fmt.Errorf("task %s not found", taskID)
 	}
+	if task.State == "COMPLETED" || task.State == "CANCELLED" || task.State == "DRAFT" {
+		return "", fmt.Errorf("task %s is %s: not reassignable", taskID, task.State)
+	}
 	from := task.Worker
 	var to string
 	if err := e.Store.Update("TaskReassigned", func(st *core.State) error {
@@ -367,8 +370,13 @@ func (e Engine) completeCrashRecoveredTask(t core.Task, rec workspaceRecon) {
 		}
 		task.Reason = "completed without repeat: verification already passed after crash"
 		st.Tasks[t.ID] = task
+		pr := st.Projects[t.ProjectID]
+		pr.Progress++
+		st.Projects[t.ProjectID] = pr
 		return nil
 	}); err != nil {
 		return
 	}
+	_ = e.Store.SyncBacklogForTask(t.ID, "COMPLETED")
+	_ = e.Store.SyncProblemForTask(t.ID, "VERIFIED", verifyEv.ID)
 }

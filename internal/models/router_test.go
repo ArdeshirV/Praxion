@@ -395,3 +395,243 @@ func TestChatStreamMissingAPIKey(t *testing.T) {
 		t.Fatalf("expected missing key error, got %v", err)
 	}
 }
+
+func TestCompatibleDoesNotConsumeBreakerProbe(t *testing.T) {
+	cfg := Config{
+		Providers: []Provider{
+			{Name: "primary", BaseURL: "http://127.0.0.1:1/v1"},
+			{Name: "remote", BaseURL: "http://127.0.0.1:2/v1"},
+		},
+		Models: []Profile{
+			{Name: "orig", Provider: "primary", Capabilities: []string{"code"}, ContextWindow: 8000},
+			{Name: "alt", Provider: "remote", Capabilities: []string{"code", "cheap"}, ContextWindow: 8000},
+		},
+	}
+	r, err := NewRouter(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mb := NewMemoryBreaker(BreakerPolicy{Threshold: 1, BaseCooldown: time.Minute, MaxCooldown: time.Minute})
+	mb.RecordFailure("remote", string(KindServerError), 0) // remote OPEN
+	r.Breaker = mb
+	alts := r.Compatible("orig", nil)
+	foundRemote := false
+	for _, a := range alts {
+		if a.Provider == "remote" {
+			foundRemote = true
+		}
+	}
+	if !foundRemote {
+		t.Fatalf("Compatible must enumerate candidates without consuming breaker state: %+v", alts)
+	}
+	// The circuit remains OPEN; the actual Chat call is what enforces it.
+	if ok, _, _ := mb.Allow("remote"); ok {
+		t.Fatal("Compatible must not half-open the provider circuit")
+	}
+}
+
+func TestCostCeilingRejectsEitherSideOverLimit(t *testing.T) {
+	cfg := testCfg()
+	cfg.Models = append(cfg.Models, Profile{Name: "skewed", Provider: "local", Capabilities: []string{"reasoning"}, CostPer1KIn: 2, CostPer1KOut: 0.1})
+	r, err := NewRouter(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range r.Eligible(Requirements{MaxCostPer1K: 1}) {
+		if m.Name == "skewed" {
+			t.Fatalf("model with input cost above ceiling must be excluded: %+v", m)
+		}
+	}
+}
+
+func TestPromptCompileStablePrefixAndDedup(t *testing.T) {
+	stable := []PromptComponent{
+		{ID: "z", Content: "second"},
+		{ID: "a", Content: "first"},
+		{ID: "dup", Content: "first"},
+		{ID: "", Content: "ignored"},
+		{ID: "empty", Content: "  "},
+	}
+	p1 := CompilePrompt(stable, "dynamic one")
+	p2 := CompilePrompt([]PromptComponent{stable[1], stable[0]}, "dynamic two")
+	if p1.StableText != p2.StableText || p1.StableHash != p2.StableHash {
+		t.Fatalf("stable prefix must be deterministic and order-independent: %q vs %q", p1.StableText, p2.StableText)
+	}
+	if p1.DuplicatesRemoved != 1 || len(p1.Stable) != 2 {
+		t.Fatalf("duplicate content not removed: %+v", p1)
+	}
+	if p1.Full != p1.StableText+"\n\n"+"dynamic one" {
+		t.Fatalf("full prompt: %q", p1.Full)
+	}
+	if p1.StableTokensApprox == 0 {
+		t.Fatal("stable token approximation must be reported")
+	}
+}
+
+func TestProviderCacheControlOnlyForAnthropic(t *testing.T) {
+	msgs := []Message{{Role: "system", Content: "stable"}, {Role: "user", Content: "dynamic"}}
+	openai := requestMessages(Provider{Name: "o", PromptCache: "openai"}, msgs)
+	if _, ok := openai[0].(Message); !ok {
+		t.Fatalf("openai request must not inject cache_control: %#v", openai[0])
+	}
+	anth := requestMessages(Provider{Name: "a", PromptCache: "anthropic"}, msgs)
+	m, ok := anth[0].(map[string]any)
+	if !ok {
+		t.Fatalf("anthropic system message must carry cache_control: %#v", anth[0])
+	}
+	out, _ := json.Marshal(m)
+	if !strings.Contains(string(out), "cache_control") || !strings.Contains(string(out), "ephemeral") {
+		t.Fatalf("cache_control missing: %s", out)
+	}
+	if _, isMsg := anth[1].(Message); !isMsg {
+		t.Fatalf("user message must be unchanged: %#v", anth[1])
+	}
+}
+
+func TestChatParsesOpenAICachedTokensAndCost(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"ok"}}],"usage":{"prompt_tokens":1000,"completion_tokens":100,"prompt_tokens_details":{"cached_tokens":400}}}`))
+	}))
+	defer ts.Close()
+	cfg := testCfg()
+	cfg.Providers[0].BaseURL = ts.URL + "/v1"
+	cfg.Providers[0].PromptCache = "openai"
+	cfg.Models[0].CostPer1KIn = 1
+	cfg.Models[0].CostPer1KOut = 2
+	cfg.Models[0].CacheCostPer1KIn = 0.25
+	r, _ := NewRouter(cfg)
+	res, err := r.Chat(context.Background(), "cheap-fast", []Message{{Role: "system", Content: "stable"}, {Role: "user", Content: "hi"}}, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.UsageMetricsReported || res.CachedPromptTokens != 400 {
+		t.Fatalf("cache metrics not parsed: %+v", res)
+	}
+	// 600*1/1000 + 400*0.25/1000 + 100*2/1000 = 0.9
+	if res.Cost < 0.899 || res.Cost > 0.901 {
+		t.Fatalf("cost with cache pricing=%v want 0.9", res.Cost)
+	}
+	if res.CacheSavingsUSD < 0.299 || res.CacheSavingsUSD > 0.301 {
+		t.Fatalf("savings=%v want 0.3", res.CacheSavingsUSD)
+	}
+	if res.CacheHitRatio < 0.399 || res.CacheHitRatio > 0.401 {
+		t.Fatalf("hit ratio=%v want 0.4", res.CacheHitRatio)
+	}
+}
+
+func TestChatWithoutCacheMetricsReportsNone(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"ok"}}],"usage":{"prompt_tokens":1000,"completion_tokens":100}}`))
+	}))
+	defer ts.Close()
+	cfg := testCfg()
+	cfg.Providers[0].BaseURL = ts.URL + "/v1"
+	cfg.Models[0].CostPer1KIn = 1
+	cfg.Models[0].CostPer1KOut = 2
+	cfg.Models[0].CacheCostPer1KIn = 0.25
+	r, _ := NewRouter(cfg)
+	res, err := r.Chat(context.Background(), "cheap-fast", []Message{{Role: "user", Content: "hi"}}, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.UsageMetricsReported || res.CachedPromptTokens != 0 || res.CacheHitRatio != 0 || res.CacheSavingsUSD != 0 {
+		t.Fatalf("absent provider cache metrics must not be invented: %+v", res)
+	}
+	if res.Cost != 1.2 {
+		t.Fatalf("cost=%v want 1.2", res.Cost)
+	}
+}
+
+func TestChatParsesAnthropicCacheUsage(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"ok"}}],"usage":{"prompt_tokens":200,"completion_tokens":100,"cache_read_input_tokens":800,"cache_creation_input_tokens":100}}`))
+	}))
+	defer ts.Close()
+	cfg := testCfg()
+	cfg.Providers[0].BaseURL = ts.URL + "/v1"
+	cfg.Providers[0].PromptCache = "anthropic"
+	cfg.Models[0].CostPer1KIn = 1
+	cfg.Models[0].CostPer1KOut = 2
+	cfg.Models[0].CacheCostPer1KIn = 0.1
+	r, _ := NewRouter(cfg)
+	res, err := r.Chat(context.Background(), "cheap-fast", []Message{{Role: "system", Content: "stable"}, {Role: "user", Content: "hi"}}, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// total input = 200 uncached + 800 read + 100 creation = 1100
+	if res.PromptTokens != 1100 || res.CacheReadTokens != 800 || res.CacheCreationTokens != 100 {
+		t.Fatalf("anthropic usage mis-totaled: %+v", res)
+	}
+	// cost = (200+100)*1/1000 + 800*0.1/1000 + 100*2/1000 = 0.3+0.08+0.2 = 0.58
+	if res.Cost < 0.579 || res.Cost > 0.581 {
+		t.Fatalf("anthropic cost=%v want 0.58", res.Cost)
+	}
+	// savings on 800 read at 1.0 -> 0.1 = 0.72
+	if res.CacheSavingsUSD < 0.719 || res.CacheSavingsUSD > 0.721 {
+		t.Fatalf("savings=%v want 0.72", res.CacheSavingsUSD)
+	}
+	if res.CacheHitRatio < 0.727 || res.CacheHitRatio > 0.728 {
+		t.Fatalf("hit ratio=%v want 800/1100", res.CacheHitRatio)
+	}
+}
+
+func TestProviderPromptCacheValidation(t *testing.T) {
+	cfg := testCfg()
+	cfg.Providers[0].PromptCache = "moonshot"
+	if _, err := NewRouter(cfg); err == nil {
+		t.Fatal("unknown prompt_cache mode must be rejected")
+	}
+	cfg.Providers[0].PromptCache = "anthropic"
+	if _, err := NewRouter(cfg); err != nil {
+		t.Fatalf("anthropic prompt_cache must be accepted: %v", err)
+	}
+}
+
+func TestCacheFieldsZeroVsAbsent(t *testing.T) {
+	mk := func(body string) *Router {
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(body))
+		}))
+		t.Cleanup(ts.Close)
+		cfg := testCfg()
+		cfg.Providers[0].BaseURL = ts.URL + "/v1"
+		cfg.Models[0].CostPer1KIn = 1
+		cfg.Models[0].CostPer1KOut = 2
+		cfg.Models[0].CacheCostPer1KIn = 0.25
+		r, err := NewRouter(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	// Explicit cached_tokens=0 is a reported miss, not an absent metric.
+	miss, err := mk(`{"choices":[{"message":{"content":"ok"}}],"usage":{"prompt_tokens":1000,"completion_tokens":100,"prompt_tokens_details":{"cached_tokens":0}}}`).
+		Chat(context.Background(), "cheap-fast", []Message{{Role: "user", Content: "hi"}}, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !miss.UsageMetricsReported || miss.CachedPromptTokens != 0 || miss.CacheHitRatio != 0 || miss.Cost != 1.2 {
+		t.Fatalf("reported miss must be truthful: %+v", miss)
+	}
+	// Absent cache fields: not reported, cost unchanged.
+	absent, err := mk(`{"choices":[{"message":{"content":"ok"}}],"usage":{"prompt_tokens":1000,"completion_tokens":100}}`).
+		Chat(context.Background(), "cheap-fast", []Message{{Role: "user", Content: "hi"}}, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if absent.UsageMetricsReported || absent.Cost != 1.2 {
+		t.Fatalf("absent cache metrics must stay unreported: %+v", absent)
+	}
+}
+
+func TestPromptComponentChangeInvalidatesStableHash(t *testing.T) {
+	a := CompilePrompt([]PromptComponent{{ID: "instructions", Content: "v1"}, {ID: "skill:s", Content: "body"}}, "dyn")
+	b := CompilePrompt([]PromptComponent{{ID: "instructions", Content: "v2"}, {ID: "skill:s", Content: "body"}}, "dyn")
+	if a.StableHash == b.StableHash {
+		t.Fatal("changing a stable component must change the stable hash")
+	}
+	c := CompilePrompt([]PromptComponent{{ID: "instructions", Content: "v1"}, {ID: "skill:s", Content: "body"}}, "other")
+	if a.StableHash != c.StableHash || a.StableText != c.StableText {
+		t.Fatal("changing only dynamic content must not change stable prefix/hash")
+	}
+}

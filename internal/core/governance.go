@@ -8,11 +8,24 @@ import (
 	"strings"
 )
 
+// Digest fingerprints the approved task package. Runtime/attempt fields are
+// excluded so a transient execution attempt (retry count, continuation,
+// executor identity, heartbeat) cannot invalidate an approval of the same
+// package, while any mutation of command, verify, workspace, resources, risk,
+// timeout, model, prompt or dependencies does.
 func Digest(t Task) string {
 	t.State = ""
 	t.Reason = ""
 	t.Worker = ""
 	t.ApprovedDigest = ""
+	t.Retries = 0
+	t.FailureKind = ""
+	t.RetryAfterSecs = 0
+	t.NextRetryAt = nil
+	t.Continuation = nil
+	t.Pid = 0
+	t.Host = ""
+	t.Heartbeat = ""
 	b, _ := json.Marshal(t)
 	return checksum(b)
 }
@@ -43,9 +56,56 @@ func Validate(st State) error {
 		colors[id] = 2
 		return nil
 	}
+	knownState := map[string]bool{
+		"DRAFT": true, "READY": true, "ASSIGNED": true, "RUNNING": true,
+		"REVIEW_REQUIRED": true, "INTEGRATION_REQUIRED": true, "COMPLETED": true,
+		"WAITING": true, "BLOCKED": true, "FAILED": true, "CANCELLED": true,
+	}
+	// Subproject integrity: project must exist, dependencies must exist in the
+	// same project, and subproject dependency cycles are rejected.
+	subColors := map[string]int{}
+	var visitSub func(string) error
+	visitSub = func(id string) error {
+		if subColors[id] == 1 {
+			return fmt.Errorf("subproject dependency cycle at %s", id)
+		}
+		if subColors[id] == 2 {
+			return nil
+		}
+		sp, ok := st.Subprojects[id]
+		if !ok {
+			return fmt.Errorf("unknown subproject %s", id)
+		}
+		subColors[id] = 1
+		for _, dep := range sp.Dependencies {
+			d, ok := st.Subprojects[dep]
+			if !ok || d.ProjectID != sp.ProjectID {
+				return fmt.Errorf("invalid subproject dependency %s", dep)
+			}
+			if err := visitSub(dep); err != nil {
+				return err
+			}
+		}
+		subColors[id] = 2
+		return nil
+	}
+	for id, sp := range st.Subprojects {
+		if _, ok := st.Projects[sp.ProjectID]; !ok {
+			return fmt.Errorf("subproject %s project missing", id)
+		}
+		if err := visitSub(id); err != nil {
+			return err
+		}
+	}
 	for id, t := range st.Tasks {
 		if _, ok := st.Projects[t.ProjectID]; !ok {
 			return errors.New("task project missing")
+		}
+		if t.State != "" && !knownState[t.State] {
+			return fmt.Errorf("task %s has invalid state %q", id, t.State)
+		}
+		if t.Risk != "" && !ValidRisk(t.Risk) {
+			return fmt.Errorf("task %s has invalid risk %q", id, t.Risk)
 		}
 		if t.SubprojectID != "" {
 			sub, ok := st.Subprojects[t.SubprojectID]
@@ -107,11 +167,10 @@ func Ready(st State, t Task) string {
 			return "no command (or model task missing prompt/model)"
 		}
 	}
-	if EffectiveMode(st.Projects[t.ProjectID]) == "ASSISTED_EXECUTION" {
-		if t.Risk != "R0" && t.ApprovedDigest != Digest(t) {
+	if ApprovalRequired(st, t) && t.ApprovedDigest != Digest(t) {
+		if EffectiveMode(st.Projects[t.ProjectID]) == "ASSISTED_EXECUTION" {
 			return "human approval required (ASSISTED_EXECUTION)"
 		}
-	} else if (t.Risk == "R2" || t.Risk == "R3") && t.ApprovedDigest != Digest(t) {
 		return "human approval required for exact task package"
 	}
 	for _, dep := range t.Dependencies {
@@ -135,6 +194,25 @@ func Ready(st State, t Task) string {
 	}
 	return ""
 }
+
+// ApprovalRequired reports whether the task needs a human approval digest
+// under the project's operating mode and risk class.
+func ApprovalRequired(st State, t Task) bool {
+	if EffectiveMode(st.Projects[t.ProjectID]) == "ASSISTED_EXECUTION" {
+		return t.Risk != "R0"
+	}
+	return t.Risk == "R2" || t.Risk == "R3"
+}
+
+// ValidRisk reports whether r is a defined risk class R0..R3.
+func ValidRisk(r string) bool {
+	switch r {
+	case "R0", "R1", "R2", "R3":
+		return true
+	}
+	return false
+}
+
 func Conflicts(a, b Task) bool {
 	x, _ := filepath.Abs(a.Workspace)
 	y, _ := filepath.Abs(b.Workspace)

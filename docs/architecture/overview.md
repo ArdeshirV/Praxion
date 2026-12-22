@@ -80,3 +80,15 @@ and foreign hosts are never force-requeued.
   module access is available; the transactional/journal semantics stay.
 - Model routing, MCP, skills, PDP auto-decomposition: to be added as adapters
   around the deterministic core; none are claimed today.
+
+
+## Prompt cache optimization
+
+`internal/models/prompt.go` compiles stable system/harness/skill components
+into a deterministic prefix (sorted, deduplicated, hashed) separate from the
+dynamic task prompt. `Provider.PromptCache` selects explicit Anthropic
+`cache_control` or OpenAI automatic prefix caching; usage parsing records
+provider-reported cached tokens and computes cache-adjusted cost only when
+metrics and `cache_cost_per_1k_in` are present. Unreported metrics stay zero. Anthropic usage totals input as uncached +
+cache creation + cache read; only cache reads receive the discounted
+`cache_cost_per_1k_in` price.

@@ -53,7 +53,7 @@ func Validate(root string, edits []Edit, lim Limits) ([]string, error) {
 		if rel == "" {
 			return nil, errors.New("edit path is empty")
 		}
-		if filepath.IsAbs(rel) || strings.HasPrefix(rel, "../") || strings.Contains(rel, "/../") || rel == ".." {
+		if filepath.IsAbs(rel) || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || strings.HasPrefix(rel, "../") || strings.Contains(rel, "/../") || strings.Contains(rel, "\\"+string(filepath.Separator)+"..") {
 			return nil, fmt.Errorf("edit path %q escapes the workspace", e.Path)
 		}
 		if strings.Contains(rel, "\x00") {
@@ -70,7 +70,7 @@ func Validate(root string, edits []Edit, lim Limits) ([]string, error) {
 			return nil, fmt.Errorf("edit target %s does not exist: %w", clean, rerr)
 		}
 		relReal, rerr := filepath.Rel(absRoot, real)
-		if rerr != nil || strings.HasPrefix(relReal, "..") {
+		if rerr != nil || relReal == ".." || strings.HasPrefix(relReal, ".."+string(filepath.Separator)) {
 			return nil, fmt.Errorf("edit target %s escapes the workspace", clean)
 		}
 		fi, serr := os.Stat(real)

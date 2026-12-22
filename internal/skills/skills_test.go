@@ -139,3 +139,12 @@ func TestDiscoverMetadataDoesNotNeedBody(t *testing.T) {
 		t.Fatalf("meta=%+v", meta)
 	}
 }
+
+func TestFindRejectsInvalidNames(t *testing.T) {
+	root := t.TempDir()
+	for _, bad := range []string{"../escape", "a/b", "Upper", "", "a..b"} {
+		if _, err := Find(bad, root); err == nil {
+			t.Fatalf("skill name %q must be rejected", bad)
+		}
+	}
+}

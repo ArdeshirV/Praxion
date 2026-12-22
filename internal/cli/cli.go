@@ -77,7 +77,13 @@ func Open() (*App, error) {
 	} else {
 		a.cfg = engine.DefaultConfig()
 	}
-	if a.cfg.Parallelism <= 0 {
+	if a.cfg.NoProgressThreshold == 0 {
+		a.cfg.NoProgressThreshold = 10
+	}
+	if err := a.cfg.Validate(); err != nil {
+		return nil, fmt.Errorf("invalid config %s: %w", cfgPath, err)
+	}
+	if a.cfg.Parallelism == 0 {
 		a.cfg.Parallelism = 1
 	}
 	return a, nil
@@ -114,6 +120,20 @@ func (a *App) ResetNoProgress(p core.Project) {
 	}
 }
 
+// ResetAllNoProgress clears the no-progress counter of every project with a
+// nonzero counter (any non-continuation command resets it).
+func (a *App) ResetAllNoProgress() {
+	st, _, err := a.store.Load()
+	if err != nil {
+		return
+	}
+	for id, p := range st.Projects {
+		if p.NoProgress != 0 {
+			a.ResetNoProgress(st.Projects[id])
+		}
+	}
+}
+
 func printJSON(v any) error {
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetIndent("", "  ")
@@ -145,6 +165,11 @@ func Run(args []string) int {
 	app, err := Open()
 	if err != nil {
 		exitErr(err)
+	}
+	// Circular no-progress policy: any command other than the continuation
+	// command itself resets the consecutive no-progress counter.
+	if cmd != "continue" {
+		app.ResetAllNoProgress()
 	}
 	switch cmd {
 	case "project":
@@ -256,16 +281,26 @@ func cmdInit(args []string) int {
 		return 2
 	}
 	root := *dir
+	if root == "" && fs.NArg() == 1 {
+		root = fs.Arg(0)
+	}
 	if root == "" {
-		root, _ = os.Getwd()
+		var err error
+		root, err = os.Getwd()
+		if err != nil {
+			exitErr(err)
+		}
 	}
 	ws := filepath.Join(root, workspaceDir)
 	if err := os.MkdirAll(ws, 0o700); err != nil {
 		exitErr(err)
 	}
-	cfg, _ := json.MarshalIndent(engine.DefaultConfig(), "", "  ")
-	if err := os.WriteFile(filepath.Join(ws, "config.json"), cfg, 0o600); err != nil {
-		exitErr(err)
+	cfgPath := filepath.Join(ws, "config.json")
+	if _, statErr := os.Stat(cfgPath); os.IsNotExist(statErr) {
+		cfg, _ := json.MarshalIndent(engine.DefaultConfig(), "", "  ")
+		if err := os.WriteFile(cfgPath, cfg, 0o600); err != nil {
+			exitErr(err)
+		}
 	}
 	if err := (core.Store{Path: filepath.Join(ws, "praxion.db")}).Init(); err != nil {
 		exitErr(err)
@@ -295,6 +330,9 @@ func (a *App) cmdProject(args []string) int {
 		if *name == "" {
 			exitErr(errors.New("--name is required"))
 		}
+		if *budget < 0 {
+			exitErr(errors.New("--budget must be >= 0"))
+		}
 		ws := strings.TrimSpace(*workspace)
 		if ws != "" {
 			ws = filepath.Clean(ws)
@@ -305,6 +343,7 @@ func (a *App) cmdProject(args []string) int {
 				exitErr(fmt.Errorf("--workspace %s is not a directory", *workspace))
 			}
 		}
+		var createdID string
 		err := a.store.Update("ProjectCreated", func(st *core.State) error {
 			for _, p := range st.Projects {
 				if p.Name == *name {
@@ -319,12 +358,13 @@ func (a *App) cmdProject(args []string) int {
 				Model: *model, BudgetUSD: *budget, Workspace: ws,
 			}
 			st.Projects[p.ID] = p
-			fmt.Println(p.ID)
+			createdID = p.ID
 			return nil
 		})
 		if err != nil {
 			exitErr(err)
 		}
+		fmt.Println(createdID)
 		return 0
 	case "inspect-workspace":
 		fs := flag.NewFlagSet("project inspect-workspace", flag.ContinueOnError)
@@ -368,6 +408,9 @@ func (a *App) cmdProject(args []string) int {
 		p, err := a.Project(*proj)
 		if err != nil {
 			exitErr(err)
+		}
+		if !modeAllowsWork(core.EffectiveMode(p)) {
+			exitErr(fmt.Errorf("project mode %s does not permit workspace verification", core.EffectiveMode(p)))
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 		defer cancel()
@@ -694,15 +737,17 @@ func (a *App) cmdRequirement(args []string) int {
 		if *desc == "" {
 			exitErr(errors.New("--desc is required"))
 		}
+		var reqID string
 		err = a.store.Update("RequirementAdded", func(st *core.State) error {
 			r := core.Requirement{ID: core.ID("req"), ProjectID: p.ID, Description: *desc, Acceptance: *acc}
 			st.Requirements[r.ID] = r
-			fmt.Println(r.ID)
+			reqID = r.ID
 			return nil
 		})
 		if err != nil {
 			exitErr(err)
 		}
+		fmt.Println(reqID)
 		a.ResetNoProgress(p)
 		return 0
 	case "list":
@@ -764,6 +809,7 @@ func (a *App) cmdSubproject(args []string) int {
 		if *name == "" {
 			exitErr(errors.New("--name is required"))
 		}
+		var subID string
 		err = a.store.Update("SubprojectCreated", func(st *core.State) error {
 			sp := core.Subproject{
 				ID: core.ID("sub"), ProjectID: p.ID, Name: *name, Objective: *objective,
@@ -776,12 +822,16 @@ func (a *App) cmdSubproject(args []string) int {
 				}
 			}
 			st.Subprojects[sp.ID] = sp
-			fmt.Println(sp.ID)
+			if err := core.Validate(*st); err != nil {
+				return err
+			}
+			subID = sp.ID
 			return nil
 		})
 		if err != nil {
 			exitErr(err)
 		}
+		fmt.Println(subID)
 		a.ResetNoProgress(p)
 		return 0
 	case "integrate":
@@ -871,6 +921,9 @@ func (a *App) cmdTask(args []string) int {
 		if err := fs.Parse(rest); err != nil {
 			return 2
 		}
+		if fs.NArg() > 0 {
+			exitErr(fmt.Errorf("unexpected positional arguments: %v", fs.Args()))
+		}
 		p, err := a.Project(*proj)
 		if err != nil {
 			exitErr(err)
@@ -879,6 +932,12 @@ func (a *App) cmdTask(args []string) int {
 			exitErr(errors.New("--title is required"))
 		}
 		riskClass := strings.ToUpper(strings.TrimSpace(*risk))
+		if !core.ValidRisk(riskClass) {
+			exitErr(fmt.Errorf("invalid risk %q (expected R0..R3)", *risk))
+		}
+		if !engine.ValidTaskMode(*mode) {
+			exitErr(fmt.Errorf("invalid --mode %q (expected process, model or autofix)", *mode))
+		}
 		var taskID string
 		err = a.store.Update("TaskCreated", func(st *core.State) error {
 			t := core.Task{
@@ -987,7 +1046,20 @@ func (a *App) cmdTask(args []string) int {
 			if !ok {
 				return fmt.Errorf("task %s not found", positional[0])
 			}
-			if err := core.Transition(&t, strings.ToUpper(toVal)); err != nil {
+			to := strings.ToUpper(toVal)
+			if to == "COMPLETED" {
+				hasPass := false
+				for _, ev := range st.Evidence {
+					if ev.TaskID == t.ID && ev.Outcome == "PASS" && (ev.Classification == "VERIFIED" || ev.Source == "verification") {
+						hasPass = true
+						break
+					}
+				}
+				if !hasPass {
+					return fmt.Errorf("task %s cannot be marked COMPLETED without verified PASS evidence", t.ID)
+				}
+			}
+			if err := core.Transition(&t, to); err != nil {
 				return err
 			}
 			t.Reason = reason
@@ -1007,7 +1079,7 @@ func (a *App) cmdTask(args []string) int {
 			if !ok {
 				return fmt.Errorf("task %s not found", rest[0])
 			}
-			if t.Risk != "R2" && t.Risk != "R3" {
+			if !core.ApprovalRequired(*st, t) {
 				return fmt.Errorf("task %s is %s: approval not required", t.ID, t.Risk)
 			}
 			t.ApprovedDigest = core.Digest(t)
@@ -1120,6 +1192,9 @@ func (a *App) cmdRun(args []string, isContinue bool) int {
 	if err != nil {
 		exitErr(err)
 	}
+	if *parallel < 1 {
+		exitErr(errors.New("--parallel must be >= 1"))
+	}
 	eng := a.newEngine()
 	eng.Cfg.Parallelism = *parallel
 	eng.Cfg.VerifyWorkspace = *verify
@@ -1178,6 +1253,7 @@ func (a *App) cmdLifecycle(cmd string, args []string) int {
 		pj.Development = target
 		if target == "ACTIVE" {
 			pj.Execution = "WAITING"
+			pj.NoProgress = 0
 		}
 		st.Projects[p.ID] = pj
 		return nil
@@ -1360,6 +1436,31 @@ func (a *App) cmdEvidence(args []string) int {
 		if *claim == "" {
 			exitErr(errors.New("--claim is required"))
 		}
+		switch strings.ToUpper(*level) {
+		case "E1", "E2", "E3", "E4", "E5", "E6":
+		default:
+			exitErr(fmt.Errorf("invalid --level %q (expected E1..E6)", *level))
+		}
+		switch strings.ToUpper(*outcome) {
+		case "PASS", "FAIL", "NOT_RUN", "NOT_APPLICABLE":
+		default:
+			exitErr(fmt.Errorf("invalid --outcome %q (expected PASS, FAIL, NOT_RUN, NOT_APPLICABLE)", *outcome))
+		}
+		switch strings.ToUpper(*classification) {
+		case "VERIFIED", "INFERRED", "ASSUMED", "UNKNOWN", "NOT_TESTED", "BLOCKED":
+		default:
+			exitErr(fmt.Errorf("invalid --classification %q (expected VERIFIED, INFERRED, ASSUMED, UNKNOWN, NOT_TESTED, BLOCKED)", *classification))
+		}
+		if *task != "" {
+			st, _, lerr := a.store.Load()
+			if lerr != nil {
+				exitErr(lerr)
+			}
+			t, ok := st.Tasks[*task]
+			if !ok || t.ProjectID != p.ID {
+				exitErr(fmt.Errorf("task %s not found in project %s", *task, p.ID))
+			}
+		}
 		var evID string
 		err = a.store.Update("EvidenceRecorded", func(st *core.State) error {
 			ev := core.Evidence{
@@ -1501,6 +1602,10 @@ func (a *App) cmdDoctor(args []string) int {
 		fmt.Fprintf(os.Stderr, "praxion doctor: FAILED: %v\n", err)
 		return 1
 	}
+	if err := a.cfg.Validate(); err != nil {
+		fmt.Fprintf(os.Stderr, "praxion doctor: FAILED: config: %v\n", err)
+		return 1
+	}
 	fmt.Println("storage: quick_check ok, journal WAL, integrity verified, state consistent")
 	fmt.Println("harness: local process adapter (verified capabilities: start, cancel, timeout, bounded output)")
 	fmt.Println("config: valid")
@@ -1523,6 +1628,10 @@ func (a *App) cmdConfig(args []string) int {
 	fmt.Println("config valid:")
 	fmt.Println(string(b))
 	return 0
+}
+
+func modeAllowsWork(mode string) bool {
+	return mode == "AUTONOMOUS_EXECUTION" || mode == "MAINTENANCE" || mode == "ASSISTED_EXECUTION"
 }
 
 func splitCSV(s string) []string {
@@ -1616,6 +1725,10 @@ func (a *App) cmdServe(args []string) int {
 		Addr:              *addr,
 		Handler:           srv.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		IdleTimeout:       120 * time.Second,
+		// No WriteTimeout: long execution/cycle requests legitimately run for
+		// minutes; their handlers bound work with contexts.
 	}
 	fmt.Printf("praxion API listening on http://%s (token auth: %v)\n", *addr, os.Getenv("PRAXION_API_TOKEN") != "")
 	// Graceful shutdown: finish in-flight requests, then close the store.
@@ -2140,7 +2253,13 @@ func (a *App) cmdDiscovery(args []string) int {
 		if err != nil {
 			exitErr(err)
 		}
-		fmt.Printf("discovery completed: %d items found, %d accepted\n", len(items), len(items))
+		accepted := 0
+		for _, it := range items {
+			if it.Status == discovery.DiscStatusAccepted {
+				accepted++
+			}
+		}
+		fmt.Printf("discovery completed: %d items found, %d accepted\n", len(items), accepted)
 		if chatRes.Cost > 0 {
 			fmt.Printf("model cost: $%.6f, tokens: %d\n", chatRes.Cost, chatRes.PromptTokens+chatRes.CompletionTokens)
 		}
@@ -2497,6 +2616,9 @@ func (a *App) cmdWorkers(args []string) int {
 		if *name == "" {
 			exitErr(errors.New("--name is required"))
 		}
+		if *maxLoad <= 0 {
+			exitErr(errors.New("--max-load must be > 0"))
+		}
 		worker := discovery.WorkerProfile{
 			ID:            core.ID("wkr"),
 			Name:          *name,
@@ -2535,12 +2657,7 @@ func (a *App) cmdWorkers(args []string) int {
 		if *id == "" {
 			exitErr(errors.New("--id is required"))
 		}
-		worker, err := a.store.GetWorkerProfile(*id)
-		if err != nil {
-			exitErr(err)
-		}
-		worker.LastHeartbeat = time.Now().UTC()
-		if err := a.store.SaveWorkerProfile(worker); err != nil {
+		if err := a.store.TouchWorkerHeartbeat(*id); err != nil {
 			exitErr(err)
 		}
 		fmt.Println("heartbeat updated")
@@ -2645,6 +2762,9 @@ func (a *App) cmdProblem(args []string) int {
 		if *evidence != "" {
 			pr.EvidenceRefs = []string{*evidence}
 		}
+		if err := core.ValidateProblem(&pr); err != nil {
+			exitErr(err)
+		}
 		created, err := a.store.CreateProblem(pr)
 		if err != nil {
 			exitErr(err)
@@ -2730,12 +2850,29 @@ func (a *App) cmdProblem(args []string) int {
 		if *id == "" {
 			exitErr(errors.New("--id is required"))
 		}
-		err := a.store.UpdateProblem(*id, "ProblemUpdated", func(p *core.Problem) error {
-			if *priority >= 0 {
-				p.Priority = *priority
+		if *taskID != "" {
+			pr, perr := a.store.GetProblem(*id)
+			if perr != nil {
+				exitErr(perr)
 			}
+			st, _, lerr := a.store.Load()
+			if lerr != nil {
+				exitErr(lerr)
+			}
+			t, ok := st.Tasks[*taskID]
+			if !ok || t.ProjectID != pr.ProjectID {
+				exitErr(fmt.Errorf("task %s not found in problem project", *taskID))
+			}
+		}
+		err := a.store.UpdateProblem(*id, "ProblemUpdated", func(p *core.Problem) error {
 			if *severity != "" {
 				p.Severity = strings.ToUpper(*severity)
+			}
+			if verr := core.ValidateProblem(p); verr != nil {
+				return verr
+			}
+			if *priority >= 0 {
+				p.Priority = *priority
 			}
 			if *rootCause != "" {
 				p.RootCause = *rootCause
@@ -2795,7 +2932,12 @@ func (a *App) cmdProblem(args []string) int {
 			if len(t.Verify) == 0 {
 				t.Verify = []string{"sh", "-c", "go test ./..."}
 			}
-			t.Risk = "R1"
+			if t.Risk == "" {
+				t.Risk = p.Risk
+			}
+			if t.Risk == "" {
+				t.Risk = "R1"
+			}
 		}
 		task, err := a.store.PromoteProblem(*id, t, a.root, *ready)
 		if err != nil {

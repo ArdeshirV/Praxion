@@ -39,6 +39,29 @@ func DefaultConfig() Config {
 	return Config{Parallelism: 2, NoProgressThreshold: 10, MaxRetries: 2, WorkerAssignment: true}
 }
 
+// Validate checks configuration values for obvious invalid settings.
+func (c Config) Validate() error {
+	if c.Parallelism < 0 {
+		return fmt.Errorf("parallelism must be >= 1")
+	}
+	if c.NoProgressThreshold < 1 {
+		return fmt.Errorf("no_progress_threshold must be >= 1")
+	}
+	if c.MaxRetries < 0 {
+		return fmt.Errorf("max_retries must be >= 0")
+	}
+	if c.MaxCostUSD < 0 {
+		return fmt.Errorf("max_cost_usd must be >= 0")
+	}
+	if c.WorkerStaleAfter != "" {
+		d, err := time.ParseDuration(c.WorkerStaleAfter)
+		if err != nil || d <= 0 {
+			return fmt.Errorf("worker_stale_after must be a positive duration (got %q)", c.WorkerStaleAfter)
+		}
+	}
+	return nil
+}
+
 type Engine struct {
 	Store           core.Store
 	Cfg             Config
@@ -49,6 +72,12 @@ type Engine struct {
 	// TaskContext optionally wraps the context of each dispatched task so the
 	// owner (e.g. the API) can cancel a running task and observe its outcome.
 	TaskContext func(ctx context.Context, taskID string) (context.Context, context.CancelFunc)
+}
+
+// modeAllowsWork reports whether the operating mode permits mutating
+// engineering work (inspection findings, verification, autofix promotion).
+func modeAllowsWork(mode string) bool {
+	return mode == "AUTONOMOUS_EXECUTION" || mode == "MAINTENANCE" || mode == "ASSISTED_EXECUTION"
 }
 
 // adapter returns the configured harness or the local process adapter.
@@ -112,19 +141,21 @@ func (e Engine) findAvailableWorker(st core.State, projectID string, task core.T
 
 // workerMatchesTask checks if a worker's capabilities match a task's requirements.
 func (e Engine) workerMatchesTask(worker discovery.WorkerProfile, task core.Task) bool {
+	if task.Mode == "model" || task.Mode == "autofix" {
+		if task.Model == "" {
+			return true
+		}
+		// A worker that declares capabilities is only model-compatible when
+		// it names the required model or declares no restriction on models.
+		return worker.ModelName == "" || worker.ModelName == task.Model
+	}
 	if len(worker.Capabilities) == 0 {
 		return true // no specific capabilities required
 	}
-	// Check if worker has required capabilities for the task
-	// For now, we just check if the worker has "local-process" capability
 	for _, cap := range worker.Capabilities {
 		if cap == "local-process" {
 			return true
 		}
-	}
-	// If task has specific model requirement, check if worker supports it
-	if task.Model != "" && worker.ModelName != "" && worker.ModelName == task.Model {
-		return true
 	}
 	return false
 }
@@ -177,6 +208,9 @@ func (e Engine) ComputePlan(st core.State, projectID string) (Plan, error) {
 
 // selectBatch picks up to n mutually conflict-free executable tasks.
 func selectBatch(st core.State, ids []string, n int) []core.Task {
+	if n < 1 {
+		n = 1
+	}
 	var batch []core.Task
 	for _, id := range ids {
 		if len(batch) >= n {
@@ -195,6 +229,11 @@ func selectBatch(st core.State, ids []string, n int) []core.Task {
 		}
 	}
 	return batch
+}
+
+// ValidTaskMode reports whether m is a supported task execution mode.
+func ValidTaskMode(m string) bool {
+	return m == "" || m == "process" || m == "model" || m == "autofix"
 }
 
 type TaskReport struct {
@@ -222,7 +261,7 @@ func (e Engine) RunOnce(ctx context.Context, projectID string, dryRun bool) ([]T
 	// (deduplicated). This makes problem discovery work without a model.
 	if !dryRun {
 		if st, _, err := e.Store.Load(); err == nil {
-			if p, ok := st.Projects[projectID]; ok && strings.TrimSpace(p.Workspace) != "" {
+			if p, ok := st.Projects[projectID]; ok && strings.TrimSpace(p.Workspace) != "" && modeAllowsWork(core.EffectiveMode(p)) {
 				_, _, _ = e.InspectWorkspace(projectID)
 				if e.Cfg.VerifyWorkspace {
 					_, _, _ = e.VerifyWorkspace(ctx, projectID)
@@ -244,10 +283,17 @@ func (e Engine) RunOnce(ctx context.Context, projectID string, dryRun bool) ([]T
 				if tk.ProjectID != projectID || tk.State != "ASSIGNED" {
 					continue
 				}
+				// Foreign-host ownership is always respected before any
+				// worker-profile heuristic: a worker marked stale/offline
+				// globally may still be actively executing on that host.
+				if tk.Host != "" && tk.Host != host {
+					continue // foreign host: leave for its owner
+				}
+				if tk.Host == host && tk.Pid > 0 && alive(tk.Pid) {
+					continue // live executor elsewhere is mid-dispatch; never steal it
+				}
 				if tk.Worker != "" {
 					w, werr := e.Store.GetWorkerProfile(tk.Worker)
-					if werr == nil {
-					}
 					if werr != nil || w.Status == "OFFLINE" || w.Status == "" {
 						_ = e.Store.Update("StuckAssignedReleased", func(st *core.State) error {
 							task, ok := st.Tasks[id]
@@ -255,6 +301,8 @@ func (e Engine) RunOnce(ctx context.Context, projectID string, dryRun bool) ([]T
 								return nil
 							}
 							task.Worker = ""
+							task.Pid = 0
+							task.Host = ""
 							task.Reason = "stuck ASSIGNED on unavailable worker: released for reassignment"
 							if err := core.Transition(&task, "BLOCKED"); err != nil {
 								return err
@@ -268,15 +316,14 @@ func (e Engine) RunOnce(ctx context.Context, projectID string, dryRun bool) ([]T
 						continue
 					}
 				}
-				if tk.Host != "" && tk.Host != host {
-					continue // foreign host: leave for its owner
-				}
 				_ = e.Store.Update("StuckAssignedReleased", func(st *core.State) error {
 					task, ok := st.Tasks[id]
 					if !ok || task.State != "ASSIGNED" {
 						return nil
 					}
 					task.Worker = ""
+					task.Pid = 0
+					task.Host = ""
 					task.Reason = "stuck ASSIGNED after interrupted dispatch: released for reassignment"
 					if err := core.Transition(&task, "BLOCKED"); err != nil {
 						return err
@@ -406,9 +453,11 @@ func (e Engine) RunModelDrivenCycle(ctx context.Context, projectID string, dryRu
 		return nil, fmt.Errorf("project %s not found", projectID)
 	}
 
-	// Check if model-driven discovery is enabled for this project
-	if p.Mode != "AUTONOMOUS_EXECUTION" && p.Mode != "MODEL_DRIVEN" {
-		// Fall back to normal RunOnce for non-model-driven projects
+	// Operating modes gate all execution and model spend: only autonomous
+	// modes permit discovery/prioritization/model calls. Other modes fall back
+	// to the deterministic RunOnce, whose Ready() gate refuses execution.
+	mode := core.EffectiveMode(p)
+	if mode != "AUTONOMOUS_EXECUTION" && mode != "MAINTENANCE" && p.Mode != "MODEL_DRIVEN" {
 		return e.RunOnce(ctx, projectID, dryRun)
 	}
 
@@ -540,6 +589,9 @@ func (e Engine) executeTask(ctx context.Context, h harness.Harness, projectID st
 			return fmt.Errorf("task %s is not READY", t.ID)
 		}
 		task.Worker = workerID
+		host, _ := os.Hostname()
+		task.Host = host
+		task.Pid = os.Getpid()
 		if err := core.Transition(&task, "ASSIGNED"); err != nil {
 			return err
 		}
@@ -581,6 +633,7 @@ func (e Engine) executeTask(ctx context.Context, h harness.Harness, projectID st
 		StartedAt: execStarted,
 		Command:   t.Command,
 	}); err != nil {
+		e.releaseInfrastructureFailure(t.ID, "execution record: "+err.Error())
 		return TaskReport{TaskID: t.ID, Outcome: "ERROR", Detail: fmt.Sprintf("execution record: %v", err)}
 	}
 
@@ -590,6 +643,7 @@ func (e Engine) executeTask(ctx context.Context, h harness.Harness, projectID st
 	}
 	// The executor owns workspace provisioning: an isolated directory per task.
 	if err := os.MkdirAll(t.Workspace, 0o755); err != nil {
+		e.releaseInfrastructureFailure(t.ID, "workspace provisioning failed: "+err.Error())
 		return TaskReport{TaskID: t.ID, Outcome: "ERROR", Detail: err.Error()}
 	}
 
@@ -650,11 +704,17 @@ func (e Engine) executeTask(ctx context.Context, h harness.Harness, projectID st
 				failKind = "HARNESS_CRASH"
 			}
 		}
+		claim := fmt.Sprintf("Task command exited with status %d", res.ExitCode)
+		if res.ExitCode == 0 {
+			claim = "Task command exited with status 0"
+		} else if res.Error != "" {
+			claim = "Task command did not complete cleanly: " + res.Error
+		}
 		ev = core.Evidence{
 			ID:          core.ID("ev"),
 			ProjectID:   projectID,
 			TaskID:      t.ID,
-			Claim:       "Task command exited with status 0",
+			Claim:       claim,
 			Source:      strings.Join(t.Command, " "),
 			Level:       "E2",
 			Outcome:     "FAIL",
@@ -666,6 +726,9 @@ func (e Engine) executeTask(ctx context.Context, h harness.Harness, projectID st
 		}
 		if res.ExitCode == 0 {
 			ev.Outcome = "PASS"
+			ev.Classification = "INFERRED"
+		} else {
+			ev.Classification = "UNKNOWN"
 		}
 		if res.Truncated {
 			ev.Limitations += "; output truncated at 64KiB"
@@ -784,6 +847,9 @@ func (e Engine) executeTask(ctx context.Context, h harness.Harness, projectID st
 		}
 		if vres.ExitCode == 0 {
 			verifyEv.Outcome = "PASS"
+			verifyEv.Classification = "VERIFIED"
+		} else {
+			verifyEv.Classification = "UNKNOWN"
 		}
 		if vres.Truncated {
 			verifyEv.Limitations += "; output truncated at 64KiB"
@@ -871,6 +937,28 @@ func (e Engine) executeTask(ctx context.Context, h harness.Harness, projectID st
 	return TaskReport{TaskID: t.ID, Outcome: "COMPLETED", Detail: classification, Evidence: ev.ID}
 }
 
+// releaseInfrastructureFailure preserves the logical Task when the executor
+// cannot even start it (workspace/record failure): the Task moves from RUNNING
+// to WAITING with the reason instead of being left stuck as RUNNING.
+func (e Engine) releaseInfrastructureFailure(taskID, reason string) {
+	_ = e.Store.Update("TaskInfrastructureFailure", func(st *core.State) error {
+		task, ok := st.Tasks[taskID]
+		if !ok || task.State != "RUNNING" {
+			return nil
+		}
+		task.Reason = "executor infrastructure failure: " + reason
+		task.Retries++
+		task.FailureKind = "HARNESS_CRASH"
+		task.Pid = 0
+		task.Host = ""
+		if err := core.Transition(&task, "WAITING"); err != nil {
+			return err
+		}
+		st.Tasks[taskID] = task
+		return nil
+	})
+}
+
 func limitations(r harness.Result) string {
 	if r.ExitCode == 0 {
 		return "exit-status only; does not by itself prove full task acceptance"
@@ -935,8 +1023,17 @@ func (e Engine) updateCircularContext(projectID string, reports []TaskReport) {
 
 // CircularRoot returns the workspace root for circular context files.
 func (e Engine) CircularRoot() string {
-	// Derive workspace root from store path
-	return filepath.Dir(filepath.Dir(e.Store.Path))
+	// Derive the workspace root from the store path. When the store lives at
+	// <root>/.praxion/praxion.db the root is <root>; when a caller supplies an
+	// arbitrary db path (e.g. tests or embedded use) use the directory that
+	// contains the store, never the filesystem root. Tests storing the db
+	// directly in a temp dir therefore write their context inside that temp
+	// dir rather than a shared directory such as /tmp.
+	dir := filepath.Dir(e.Store.Path)
+	if filepath.Base(dir) == ".praxion" {
+		return filepath.Dir(dir)
+	}
+	return dir
 }
 
 // getTotalModelCost returns the cumulative model cost for a project. The

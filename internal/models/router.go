@@ -25,21 +25,23 @@ import (
 
 // Profile describes one model offered by a provider.
 type Profile struct {
-	Name          string   `json:"name"`
-	Provider      string   `json:"provider"`
-	Capabilities  []string `json:"capabilities"` // e.g. reasoning, code, fast, cheap, long-context
-	ContextWindow int      `json:"context_window"`
-	CostPer1KIn   float64  `json:"cost_per_1k_in"`
-	CostPer1KOut  float64  `json:"cost_per_1k_out"`
-	MaxOutput     int      `json:"max_output,omitempty"`
+	Name             string   `json:"name"`
+	Provider         string   `json:"provider"`
+	Capabilities     []string `json:"capabilities"` // e.g. reasoning, code, fast, cheap, long-context
+	ContextWindow    int      `json:"context_window"`
+	CostPer1KIn      float64  `json:"cost_per_1k_in"`
+	CostPer1KOut     float64  `json:"cost_per_1k_out"`
+	CacheCostPer1KIn float64  `json:"cache_cost_per_1k_in,omitempty"` // cached-input price; 0 = same as input
+	MaxOutput        int      `json:"max_output,omitempty"`
 }
 
 // Provider is an OpenAI-compatible HTTP endpoint. APIKeyEnv names the
 // environment variable holding the key; the key itself is never stored.
 type Provider struct {
-	Name      string `json:"name"`
-	BaseURL   string `json:"base_url"`
-	APIKeyEnv string `json:"api_key_env"`
+	Name        string `json:"name"`
+	BaseURL     string `json:"base_url"`
+	APIKeyEnv   string `json:"api_key_env"`
+	PromptCache string `json:"prompt_cache,omitempty"` // "", "openai" or "anthropic"
 }
 
 // Config is the content of .praxion/models.json.
@@ -74,6 +76,11 @@ func NewRouter(cfg Config) (*Router, error) {
 		}
 		if _, dup := byProvider[p.Name]; dup {
 			return nil, fmt.Errorf("duplicate provider %q", p.Name)
+		}
+		switch strings.ToLower(strings.TrimSpace(p.PromptCache)) {
+		case "", "openai", "anthropic":
+		default:
+			return nil, fmt.Errorf("provider %q: invalid prompt_cache %q (expected openai or anthropic)", p.Name, p.PromptCache)
 		}
 		byProvider[p.Name] = p
 	}
@@ -116,11 +123,9 @@ func (r *Router) Compatible(modelName string, allow func(provider string) bool) 
 		if allow != nil && !allow(m.Provider) {
 			continue
 		}
-		if r.Breaker != nil {
-			if ok, _, _ := r.Breaker.Allow(m.Provider); !ok {
-				continue
-			}
-		}
+		// Breaker state is enforced by Chat itself. Probing Allow() here would
+		// consume the single half-open probe (or open a circuit) merely by
+		// enumerating candidates, denying the actual call that follows.
 		out = append(out, m)
 	}
 	return out
@@ -134,7 +139,7 @@ func (r *Router) Eligible(req Requirements) []Profile {
 		if m.ContextWindow < req.MinContext {
 			continue
 		}
-		if req.MaxCostPer1K > 0 && m.CostPer1KIn > req.MaxCostPer1K && m.CostPer1KOut > req.MaxCostPer1K {
+		if req.MaxCostPer1K > 0 && (m.CostPer1KIn > req.MaxCostPer1K || m.CostPer1KOut > req.MaxCostPer1K) {
 			continue
 		}
 		if !hasAll(m.Capabilities, req.Capabilities) {
@@ -183,12 +188,52 @@ type Message struct {
 
 // ChatResult is the outcome of one model call with usage and cost.
 type ChatResult struct {
-	Model            string  `json:"model"`
-	Content          string  `json:"content"`
-	PromptTokens     int     `json:"prompt_tokens"`
-	CompletionTokens int     `json:"completion_tokens"`
-	Cost             float64 `json:"cost"`
-	LatencyMillis    int64   `json:"latency_ms"`
+	Model                string  `json:"model"`
+	Content              string  `json:"content"`
+	PromptTokens         int     `json:"prompt_tokens"`
+	CompletionTokens     int     `json:"completion_tokens"`
+	Cost                 float64 `json:"cost"`
+	LatencyMillis        int64   `json:"latency_ms"`
+	CachedPromptTokens   int     `json:"cached_prompt_tokens,omitempty"`
+	CacheCreationTokens  int     `json:"cache_creation_tokens,omitempty"`
+	CacheReadTokens      int     `json:"cache_read_tokens,omitempty"`
+	CacheHitRatio        float64 `json:"cache_hit_ratio,omitempty"`
+	CacheSavingsUSD      float64 `json:"cache_savings_usd,omitempty"`
+	StablePromptHash     string  `json:"stable_prompt_hash,omitempty"`
+	UsageMetricsReported bool    `json:"usage_metrics_reported,omitempty"`
+}
+
+// usage is the provider-reported token usage across OpenAI-compatible and
+// Anthropic-style cache fields. Missing fields stay zero: absent provider
+// metrics are never invented.
+type usage struct {
+	PromptTokens        int `json:"prompt_tokens"`
+	CompletionTokens    int `json:"completion_tokens"`
+	PromptTokensDetails struct {
+		// Pointer distinguishes an explicit zero (reported) from an absent field.
+		CachedTokens *int `json:"cached_tokens"`
+	} `json:"prompt_tokens_details"`
+	CacheCreationInputTokens *int `json:"cache_creation_input_tokens"`
+	CacheReadInputTokens     *int `json:"cache_read_input_tokens"`
+}
+
+func intVal(p *int) int {
+	if p == nil {
+		return 0
+	}
+	return *p
+}
+
+func (u usage) anthropicCacheFields() bool {
+	return u.CacheReadInputTokens != nil || u.CacheCreationInputTokens != nil
+}
+
+func (u usage) cachedTokens() (cached, creation, read int) {
+	return intVal(u.PromptTokensDetails.CachedTokens), intVal(u.CacheCreationInputTokens), intVal(u.CacheReadInputTokens)
+}
+
+func (u usage) metricsReported() bool {
+	return u.PromptTokensDetails.CachedTokens != nil || u.CacheReadInputTokens != nil || u.CacheCreationInputTokens != nil
 }
 
 // Chat calls an OpenAI-compatible /chat/completions endpoint. The API key is
@@ -222,7 +267,7 @@ func (r *Router) chatOnce(ctx context.Context, profile Profile, provider Provide
 	}
 	reqBody := map[string]any{
 		"model":    profile.Name,
-		"messages": messages,
+		"messages": requestMessages(provider, messages),
 	}
 	if maxTokens > 0 {
 		reqBody["max_tokens"] = maxTokens
@@ -231,18 +276,8 @@ func (r *Router) chatOnce(ctx context.Context, profile Profile, provider Provide
 	if err != nil {
 		return ChatResult{}, err
 	}
-	// Request-side context check: refuse to dispatch a payload that already
-	// exceeds the model's context window instead of waiting for the provider
-	// to reject it. Rough estimate: 4 bytes per token.
-	if profile.ContextWindow > 0 {
-		var approx int
-		for _, m := range messages {
-			approx += len(m.Content) / 4
-		}
-		if approx > profile.ContextWindow {
-			return ChatResult{}, contextExhausted(provider.Name, modelName,
-				fmt.Sprintf("model %s: request context ~%d tokens exceeds context window %d", modelName, approx, profile.ContextWindow))
-		}
+	if err := checkContextWindow(profile, provider, modelName, messages); err != nil {
+		return ChatResult{}, err
 	}
 	url := joinURL(provider.BaseURL, "/chat/completions")
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(b))
@@ -289,10 +324,7 @@ func (r *Router) chatOnce(ctx context.Context, profile Profile, provider Provide
 			} `json:"message"`
 			FinishReason string `json:"finish_reason"`
 		} `json:"choices"`
-		Usage struct {
-			PromptTokens     int `json:"prompt_tokens"`
-			CompletionTokens int `json:"completion_tokens"`
-		} `json:"usage"`
+		Usage usage `json:"usage"`
 	}
 	if err := json.Unmarshal(body, &parsed); err != nil {
 		return ChatResult{}, unknownFailure(provider.Name, modelName,
@@ -312,15 +344,118 @@ func (r *Router) chatOnce(ctx context.Context, profile Profile, provider Provide
 		return ChatResult{}, f
 	}
 	res := ChatResult{
-		Model:            modelName,
-		Content:          content,
-		PromptTokens:     parsed.Usage.PromptTokens,
-		CompletionTokens: parsed.Usage.CompletionTokens,
-		LatencyMillis:    time.Since(start).Milliseconds(),
+		Model:                modelName,
+		Content:              content,
+		PromptTokens:         parsed.Usage.PromptTokens,
+		CompletionTokens:     parsed.Usage.CompletionTokens,
+		LatencyMillis:        time.Since(start).Milliseconds(),
+		UsageMetricsReported: parsed.Usage.metricsReported(),
 	}
-	res.Cost = float64(res.PromptTokens)/1000*profile.CostPer1KIn +
-		float64(res.CompletionTokens)/1000*profile.CostPer1KOut
+	applyUsageCost(&res, parsed.Usage, profile)
+	res.StablePromptHash = stableHashOf(messages)
 	return res, nil
+}
+
+// applyUsageCost computes cost from provider-reported usage, applying a lower
+// cache-input price only when the provider reports cached tokens and the
+// profile defines a cache price. Cost is never reduced on guessed hits.
+func applyUsageCost(res *ChatResult, u usage, profile Profile) {
+	cached, creation, read := u.cachedTokens()
+	anthropicStyle := u.anthropicCacheFields()
+	res.CacheCreationTokens, res.CacheReadTokens = creation, read
+	// Anthropic reports prompt_tokens excluding cache reads/creation; include
+	// them in the total input so token counts and cost cover the whole prompt.
+	if anthropicStyle {
+		res.PromptTokens += read + creation
+	}
+	// Cache hits (not cache creation) receive the discounted cache-input price.
+	hitTokens := cached
+	if anthropicStyle {
+		hitTokens = read
+	}
+	if hitTokens < 0 {
+		hitTokens = 0
+	}
+	res.CachedPromptTokens = hitTokens
+	baseIn := float64(res.PromptTokens) / 1000 * profile.CostPer1KIn
+	res.Cost = baseIn + float64(res.CompletionTokens)/1000*profile.CostPer1KOut
+	if res.PromptTokens > 0 && hitTokens > 0 {
+		ratio := float64(hitTokens) / float64(res.PromptTokens)
+		if ratio > 1 {
+			ratio = 1
+		}
+		res.CacheHitRatio = ratio
+	}
+	if hitTokens > 0 && profile.CacheCostPer1KIn > 0 && profile.CacheCostPer1KIn < profile.CostPer1KIn {
+		uncached := res.PromptTokens - hitTokens
+		if uncached < 0 {
+			uncached = 0
+		}
+		discountedIn := float64(uncached)/1000*profile.CostPer1KIn + float64(hitTokens)/1000*profile.CacheCostPer1KIn
+		savings := baseIn - discountedIn
+		if savings < 0 {
+			savings = 0
+		}
+		res.CacheSavingsUSD = savings
+		res.Cost = discountedIn + float64(res.CompletionTokens)/1000*profile.CostPer1KOut
+	}
+}
+
+// requestMessages prepares wire messages. Provider-specific cache controls are
+// added only for providers configured to accept them (currently Anthropic's
+// explicit cache_control on the stable system prompt). OpenAI-compatible
+// automatic prefix caching needs no request field; cached_tokens is read from
+// usage when the provider reports it.
+func requestMessages(provider Provider, messages []Message) []any {
+	out := make([]any, 0, len(messages))
+	mode := ProviderCacheMode(provider)
+	for _, m := range messages {
+		if mode == "anthropic" && m.Role == "system" && m.Content != "" {
+			out = append(out, map[string]any{
+				"role": "system",
+				"content": []map[string]any{{
+					"type": "text", "text": m.Content,
+					"cache_control": map[string]string{"type": "ephemeral"},
+				}},
+			})
+			continue
+		}
+		out = append(out, m)
+	}
+	return out
+}
+
+// stableHashOf fingerprints system/stable messages for diagnostics.
+func stableHashOf(messages []Message) string {
+	var sb strings.Builder
+	for _, m := range messages {
+		if m.Role == "system" {
+			sb.WriteString(m.Content)
+			sb.WriteByte(0)
+		}
+	}
+	if sb.Len() == 0 {
+		return ""
+	}
+	return HashPromptContent(sb.String())
+}
+
+// checkContextWindow refuses to dispatch a payload that already exceeds the
+// model's context window instead of waiting for the provider to reject it.
+// Rough estimate: 4 bytes per token.
+func checkContextWindow(profile Profile, provider Provider, modelName string, messages []Message) error {
+	if profile.ContextWindow <= 0 {
+		return nil
+	}
+	var approx int
+	for _, m := range messages {
+		approx += len(m.Content) / 4
+	}
+	if approx > profile.ContextWindow {
+		return contextExhausted(provider.Name, modelName,
+			fmt.Sprintf("model %s: request context ~%d tokens exceeds context window %d", modelName, approx, profile.ContextWindow))
+	}
+	return nil
 }
 
 // ChatStream calls an OpenAI-compatible /chat/completions endpoint with
@@ -330,13 +465,33 @@ func (r *Router) ChatStream(ctx context.Context, modelName string, messages []Me
 	if err != nil {
 		return err
 	}
+	if r.Breaker != nil {
+		if allowed, wait, state := r.Breaker.Allow(provider.Name); !allowed {
+			return breakerFailure(provider.Name, modelName, state, wait)
+		}
+	}
+	err = r.chatStreamOnce(ctx, profile, provider, modelName, messages, maxTokens, onChunk)
+	if r.Breaker != nil {
+		if err == nil {
+			r.Breaker.RecordSuccess(provider.Name)
+		} else if f := AsFailure(err); f != nil {
+			r.Breaker.RecordFailure(provider.Name, string(f.Kind), f.RetryAfter)
+		}
+	}
+	return err
+}
+
+func (r *Router) chatStreamOnce(ctx context.Context, profile Profile, provider Provider, modelName string, messages []Message, maxTokens int, onChunk func(string)) error {
 	key := r.key(provider)
 	if provider.APIKeyEnv != "" && key == "" {
 		return credentialMissing(provider.Name, fmt.Sprintf("provider %s: no credential found in $%s or secrets file", provider.Name, provider.APIKeyEnv))
 	}
+	if err := checkContextWindow(profile, provider, modelName, messages); err != nil {
+		return err
+	}
 	reqBody := map[string]any{
 		"model":    profile.Name,
-		"messages": messages,
+		"messages": requestMessages(provider, messages),
 		"stream":   true,
 	}
 	if maxTokens > 0 {
@@ -702,14 +857,20 @@ func (r *Router) structuredOnce(ctx context.Context, req StructuredOutputRequest
 	if provider.APIKeyEnv != "" && key == "" {
 		return ChatResult{}, credentialMissing(provider.Name, fmt.Sprintf("provider %s: no credential found in $%s or secrets file", provider.Name, provider.APIKeyEnv))
 	}
+	if err := checkContextWindow(profile, provider, req.Model, []Message{
+		{Role: "system", Content: req.SystemPrompt},
+		{Role: "user", Content: req.UserPrompt},
+	}); err != nil {
+		return ChatResult{}, err
+	}
 
 	// Build request with response_format for structured output
 	reqBody := map[string]any{
 		"model": profile.Name,
-		"messages": []Message{
+		"messages": requestMessages(provider, []Message{
 			{Role: "system", Content: req.SystemPrompt},
 			{Role: "user", Content: req.UserPrompt},
-		},
+		}),
 		"response_format": map[string]string{
 			"type": "json_object",
 		},
@@ -770,10 +931,7 @@ func (r *Router) structuredOnce(ctx context.Context, req StructuredOutputRequest
 			} `json:"message"`
 			FinishReason string `json:"finish_reason"`
 		} `json:"choices"`
-		Usage struct {
-			PromptTokens     int `json:"prompt_tokens"`
-			CompletionTokens int `json:"completion_tokens"`
-		} `json:"usage"`
+		Usage usage `json:"usage"`
 	}
 	if err := json.Unmarshal(body, &parsed); err != nil {
 		return ChatResult{}, unknownFailure(provider.Name, req.Model,
@@ -798,14 +956,15 @@ func (r *Router) structuredOnce(ctx context.Context, req StructuredOutputRequest
 	}
 
 	res := ChatResult{
-		Model:            req.Model,
-		Content:          content,
-		PromptTokens:     parsed.Usage.PromptTokens,
-		CompletionTokens: parsed.Usage.CompletionTokens,
-		LatencyMillis:    time.Since(start).Milliseconds(),
+		Model:                req.Model,
+		Content:              content,
+		PromptTokens:         parsed.Usage.PromptTokens,
+		CompletionTokens:     parsed.Usage.CompletionTokens,
+		LatencyMillis:        time.Since(start).Milliseconds(),
+		UsageMetricsReported: parsed.Usage.metricsReported(),
 	}
-	res.Cost = float64(res.PromptTokens)/1000*profile.CostPer1KIn +
-		float64(res.CompletionTokens)/1000*profile.CostPer1KOut
+	applyUsageCost(&res, parsed.Usage, profile)
+	res.StablePromptHash = stableHashOf([]Message{{Role: "system", Content: req.SystemPrompt}})
 	return res, nil
 }
 

@@ -227,7 +227,13 @@ func (ctx *Context) UpdateFromState(st core.State, projectID string) {
 			pending++
 		}
 	}
-	ctx.Plan.TotalTasks = len(st.Tasks)
+	totalTasks := 0
+	for _, t := range st.Tasks {
+		if t.ProjectID == projectID {
+			totalTasks++
+		}
+	}
+	ctx.Plan.TotalTasks = totalTasks
 	ctx.Plan.CompletedTasks = completed
 	ctx.Plan.ActiveTasks = active
 	ctx.Plan.BlockedTasks = blocked
@@ -237,7 +243,7 @@ func (ctx *Context) UpdateFromState(st core.State, projectID string) {
 	// Discovery and backlog summary
 	var totalDisc, acceptedDisc, rejectedDisc int
 	for _, d := range st.DiscoveryItems {
-		if d.ProjectID != "" && d.ProjectID != projectID {
+		if d.ProjectID != projectID {
 			continue
 		}
 		totalDisc++
@@ -251,7 +257,7 @@ func (ctx *Context) UpdateFromState(st core.State, projectID string) {
 
 	var backlogTotal, ready, assigned, inProgress, completedBL int
 	for _, b := range st.BacklogItems {
-		if b.ProjectID != "" && b.ProjectID != projectID {
+		if b.ProjectID != projectID {
 			continue
 		}
 		backlogTotal++
@@ -292,7 +298,7 @@ func (ctx *Context) UpdateFromState(st core.State, projectID string) {
 	var pTotal, pOpen, pCriticalOpen int
 	var pByStatus = map[string]int{}
 	for _, pb := range st.Problems {
-		if pb.ProjectID != "" && pb.ProjectID != projectID {
+		if pb.ProjectID != projectID {
 			continue
 		}
 		pTotal++
@@ -307,8 +313,14 @@ func (ctx *Context) UpdateFromState(st core.State, projectID string) {
 	ctx.Problems = ProblemSummary{Total: pTotal, Open: pOpen, CriticalOpen: pCriticalOpen, ByStatus: pByStatus}
 
 	// Update recovery info
-	ctx.Recovery.LastKnownState = fmt.Sprintf("rev=%d tasks=%d evidence=%d disc=%d backlog=%d workers=%d problems=%d",
-		0, len(st.Tasks), len(st.Evidence), totalDisc, backlogTotal, workersReg, pTotal)
+	evCount := 0
+	for _, ev := range st.Evidence {
+		if ev.ProjectID == projectID {
+			evCount++
+		}
+	}
+	ctx.Recovery.LastKnownState = fmt.Sprintf("tasks=%d evidence=%d disc=%d backlog=%d workers=%d problems=%d",
+		totalTasks, evCount, totalDisc, backlogTotal, workersReg, pTotal)
 }
 
 // AddDecision adds or updates a decision.

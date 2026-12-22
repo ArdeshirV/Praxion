@@ -12,9 +12,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -70,7 +73,13 @@ func (s *Server) taskContext(ctx context.Context, taskID string) (context.Contex
 }
 
 func (s *Server) engine() engine.Engine {
-	return engine.Engine{Store: s.Store, Cfg: s.Cfg, Router: s.Router, TaskContext: s.taskContext}
+	return engine.Engine{
+		Store: s.Store, Cfg: s.Cfg, Router: s.Router, TaskContext: s.taskContext,
+		SkillRoots: []string{
+			filepath.Join(s.Root, "skills"),
+			filepath.Join(s.Root, ".praxion", "skills"),
+		},
+	}
 }
 
 func New(store core.Store, cfg engine.Config, root string) *Server {
@@ -196,9 +205,10 @@ func (s *Server) Handler() http.Handler {
 func (s *Server) authorize(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if s.token != "" {
-			got := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+			h := r.Header.Get("Authorization")
+			got, ok := strings.CutPrefix(h, "Bearer ")
 			// constant-time comparison avoids a token prefix timing oracle
-			if subtle.ConstantTimeCompare([]byte(got), []byte(s.token)) != 1 {
+			if !ok || subtle.ConstantTimeCompare([]byte(got), []byte(s.token)) != 1 {
 				writeErr(w, http.StatusUnauthorized, errors.New("invalid or missing bearer token"))
 				return
 			}
@@ -217,9 +227,39 @@ func writeErr(w http.ResponseWriter, code int, err error) {
 	writeJSON(w, code, map[string]string{"error": err.Error()})
 }
 
+// maxRequestBody bounds an API JSON request body so a malformed or malicious
+// client cannot exhaust server memory.
+const maxRequestBody = 4 * 1024 * 1024
+
 func decode(w http.ResponseWriter, r *http.Request, v any) bool {
-	if err := json.NewDecoder(r.Body).Decode(v); err != nil {
+	if !decodeBody(w, r, v, false) {
+		return false
+	}
+	return true
+}
+
+// decodeOptional allows an empty body but rejects malformed JSON instead of
+// silently proceeding with zero-valued fields (e.g. an approval request with
+// a broken body must not be treated as "approve").
+func decodeOptional(w http.ResponseWriter, r *http.Request, v any) bool {
+	return decodeBody(w, r, v, true)
+}
+
+func decodeBody(w http.ResponseWriter, r *http.Request, v any, optional bool) bool {
+	r.Body = http.MaxBytesReader(w, r.Body, maxRequestBody)
+	dec := json.NewDecoder(r.Body)
+	err := dec.Decode(v)
+	if err != nil {
+		if optional && errors.Is(err, io.EOF) {
+			return true
+		}
 		writeErr(w, http.StatusBadRequest, fmt.Errorf("invalid JSON body: %w", err))
+		return false
+	}
+	// Reject trailing data after the first JSON value (ambiguous request).
+	var extra json.RawMessage
+	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
+		writeErr(w, http.StatusBadRequest, errors.New("invalid JSON body: unexpected trailing data"))
 		return false
 	}
 	return true
@@ -285,6 +325,21 @@ func (s *Server) createProject(w http.ResponseWriter, r *http.Request) {
 	if req.Domain == "" {
 		req.Domain = "software"
 	}
+	if req.BudgetUSD < 0 {
+		writeErr(w, http.StatusBadRequest, errors.New("budget_usd must be >= 0"))
+		return
+	}
+	if req.Workspace != "" {
+		abs := req.Workspace
+		if !filepath.IsAbs(abs) {
+			abs = filepath.Join(s.Root, abs)
+		}
+		if fi, werr := os.Stat(abs); werr != nil || !fi.IsDir() {
+			writeErr(w, http.StatusBadRequest, errors.New("workspace is not a directory"))
+			return
+		}
+		req.Workspace = abs
+	}
 	var p core.Project
 	err := s.Store.Update("ProjectCreated", func(st *core.State) error {
 		for _, existing := range st.Projects {
@@ -319,6 +374,7 @@ func (s *Server) listProjects(w http.ResponseWriter, r *http.Request) {
 	for _, p := range st.Projects {
 		out = append(out, p)
 	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	writeJSON(w, http.StatusOK, out)
 }
 
@@ -398,6 +454,7 @@ func (s *Server) projectTasks(w http.ResponseWriter, r *http.Request) {
 			out = append(out, t)
 		}
 	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	writeJSON(w, http.StatusOK, out)
 }
 
@@ -437,6 +494,7 @@ func (s *Server) projectEvidence(w http.ResponseWriter, r *http.Request) {
 			out = append(out, ev)
 		}
 	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	writeJSON(w, http.StatusOK, out)
 }
 
@@ -516,6 +574,14 @@ func (s *Server) projectInspectWorkspace(w http.ResponseWriter, r *http.Request)
 		writeErr(w, http.StatusNotFound, err)
 		return
 	}
+	// Inspection persists findings as problems and runs workspace code paths;
+	// it is engineering work, so operating mode gates it.
+	if st, _, lerr := s.Store.Load(); lerr == nil {
+		if cur, ok := st.Projects[p.ID]; ok && !modeAllowsWork(core.EffectiveMode(cur)) {
+			writeErr(w, http.StatusConflict, fmt.Errorf("project mode %s does not permit workspace inspection", core.EffectiveMode(cur)))
+			return
+		}
+	}
 	eng := s.engine()
 	rep, created, ierr := eng.InspectWorkspace(p.ID)
 	if ierr != nil {
@@ -532,6 +598,12 @@ func (s *Server) projectVerifyWorkspace(w http.ResponseWriter, r *http.Request) 
 	if err != nil {
 		writeErr(w, http.StatusNotFound, err)
 		return
+	}
+	if st, _, lerr := s.Store.Load(); lerr == nil {
+		if cur, ok := st.Projects[p.ID]; ok && !modeAllowsWork(core.EffectiveMode(cur)) {
+			writeErr(w, http.StatusConflict, fmt.Errorf("project mode %s does not permit workspace verification", core.EffectiveMode(cur)))
+			return
+		}
 	}
 	eng := s.engine()
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
@@ -564,13 +636,33 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, err)
 		return
 	}
+	if req.State != "" && !strings.EqualFold(req.State, "DRAFT") && !strings.EqualFold(req.State, "READY") {
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("invalid initial state %q (expected DRAFT or READY)", req.State))
+		return
+	}
 	ready := strings.EqualFold(req.State, "READY")
 	req.State = "DRAFT"
+	if req.MaxRetries < 0 {
+		writeErr(w, http.StatusBadRequest, errors.New("max_retries must be >= 0"))
+		return
+	}
+	if req.TimeoutSeconds < 0 {
+		writeErr(w, http.StatusBadRequest, errors.New("timeout_seconds must be >= 0"))
+		return
+	}
 	if req.Risk == "" {
 		req.Risk = "R1"
 	}
+	if !core.ValidRisk(req.Risk) {
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("invalid risk %q", req.Risk))
+		return
+	}
 	if req.MaxRetries == 0 {
 		req.MaxRetries = s.Cfg.MaxRetries
+	}
+	if req.Mode != "" && !engine.ValidTaskMode(req.Mode) {
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("invalid task mode %q (expected process, model or autofix)", req.Mode))
+		return
 	}
 	var created core.Task
 	err = s.Store.Update("TaskCreated", func(st *core.State) error {
@@ -579,6 +671,7 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		t.ProjectID = p.ID
 		t.Worker = ""
 		t.Reason = ""
+		t.ApprovedDigest = ""
 		if t.Workspace == "" {
 			t.Workspace = filepath.Join(s.Root, ".praxion", "workspaces", t.ID)
 		} else if !filepath.IsAbs(t.Workspace) {
@@ -642,7 +735,22 @@ func (s *Server) taskState(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			return fmt.Errorf("task %s not found", r.PathValue("id"))
 		}
-		if err := core.Transition(&t, strings.ToUpper(req.To)); err != nil {
+		to := strings.ToUpper(req.To)
+		if to == "COMPLETED" {
+			// Completion requires a verified PASS evidence record for the task;
+			// no client (API) may mark a task COMPLETED without it.
+			hasPass := false
+			for _, ev := range st.Evidence {
+				if ev.TaskID == t.ID && ev.Outcome == "PASS" && (ev.Classification == "VERIFIED" || ev.Source == "verification") {
+					hasPass = true
+					break
+				}
+			}
+			if !hasPass {
+				return fmt.Errorf("task %s cannot be marked COMPLETED without verified PASS evidence", t.ID)
+			}
+		}
+		if err := core.Transition(&t, to); err != nil {
 			return err
 		}
 		t.Reason = req.Reason
@@ -662,15 +770,25 @@ func (s *Server) approveTask(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Decision string `json:"decision"` // "approve" (default) or "reject"
 	}
-	_ = decode(w, r, &req)
-	reject := strings.EqualFold(req.Decision, "reject")
+	if !decodeOptional(w, r, &req) {
+		return
+	}
+	decision := strings.ToLower(strings.TrimSpace(req.Decision))
+	if decision == "" {
+		decision = "approve"
+	}
+	if decision != "approve" && decision != "reject" {
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("invalid decision %q (expected approve or reject)", req.Decision))
+		return
+	}
+	reject := decision == "reject"
 	var approved bool
 	err := s.Store.Update("ApprovalGranted", func(st *core.State) error {
 		t, ok := st.Tasks[r.PathValue("id")]
 		if !ok {
 			return fmt.Errorf("task %s not found", r.PathValue("id"))
 		}
-		if t.Risk != "R2" && t.Risk != "R3" {
+		if !core.ApprovalRequired(*st, t) {
 			return fmt.Errorf("task %s is %s: approval not required", t.ID, t.Risk)
 		}
 		if reject {
@@ -706,6 +824,10 @@ func (s *Server) createExecution(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	eng := s.engine()
+	if req.Parallel < 0 {
+		writeErr(w, http.StatusBadRequest, errors.New("parallel must be >= 1"))
+		return
+	}
 	if req.Parallel > 0 {
 		eng.Cfg.Parallelism = req.Parallel
 	}
@@ -772,7 +894,9 @@ func (s *Server) projectCycle(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		DryRun bool `json:"dry_run"`
 	}
-	_ = decode(w, r, &req)
+	if !decodeOptional(w, r, &req) {
+		return
+	}
 	eng := s.engine()
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -795,7 +919,15 @@ func (s *Server) projectJournal(w http.ResponseWriter, r *http.Request) {
 	}
 	limit := 50
 	if v := r.URL.Query().Get("limit"); v != "" {
-		_, _ = fmt.Sscanf(v, "%d", &limit)
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 0 {
+			writeErr(w, http.StatusBadRequest, fmt.Errorf("invalid limit %q", v))
+			return
+		}
+		if n > 500 {
+			n = 500
+		}
+		limit = n
 	}
 	b, err := s.Store.Journal()
 	if err != nil {
@@ -829,6 +961,11 @@ func (s *Server) projectUpdate(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &req) {
 		return
 	}
+	if req.BudgetUSD != nil && *req.BudgetUSD < 0 {
+		writeErr(w, http.StatusBadRequest, errors.New("budget_usd must be >= 0"))
+		return
+	}
+	var resolvedWorkspace string
 	if req.Workspace != nil && *req.Workspace != "" {
 		abs := *req.Workspace
 		if !filepath.IsAbs(abs) {
@@ -838,6 +975,7 @@ func (s *Server) projectUpdate(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusBadRequest, errors.New("workspace is not a directory"))
 			return
 		}
+		resolvedWorkspace = abs
 	}
 	err = s.Store.Update("ProjectUpdated", func(st *core.State) error {
 		cur, ok := st.Projects[p.ID]
@@ -850,11 +988,11 @@ func (s *Server) projectUpdate(w http.ResponseWriter, r *http.Request) {
 		if req.Model != nil {
 			cur.Model = *req.Model
 		}
-		if req.BudgetUSD != nil && *req.BudgetUSD >= 0 {
+		if req.BudgetUSD != nil {
 			cur.BudgetUSD = *req.BudgetUSD
 		}
 		if req.Workspace != nil {
-			cur.Workspace = *req.Workspace
+			cur.Workspace = resolvedWorkspace
 		}
 		st.Projects[p.ID] = cur
 		return nil
@@ -897,6 +1035,34 @@ func (s *Server) projectMode(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"mode": mode})
 }
 
+func modeAllowsWork(mode string) bool {
+	return mode == "AUTONOMOUS_EXECUTION" || mode == "MAINTENANCE" || mode == "ASSISTED_EXECUTION"
+}
+
+func validEvidenceLevel(level string) bool {
+	switch strings.ToUpper(level) {
+	case "E1", "E2", "E3", "E4", "E5", "E6":
+		return true
+	}
+	return false
+}
+
+func validEvidenceClassification(c string) bool {
+	switch strings.ToUpper(c) {
+	case "VERIFIED", "INFERRED", "ASSUMED", "UNKNOWN", "NOT_TESTED", "BLOCKED":
+		return true
+	}
+	return false
+}
+
+func validEvidenceOutcome(outcome string) bool {
+	switch strings.ToUpper(outcome) {
+	case "PASS", "FAIL", "NOT_RUN", "NOT_APPLICABLE":
+		return true
+	}
+	return false
+}
+
 func (s *Server) createEvidence(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		ProjectID      string `json:"project_id"`
@@ -917,6 +1083,18 @@ func (s *Server) createEvidence(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, err)
 		return
 	}
+	if req.TaskID != "" {
+		st, _, lerr := s.Store.Load()
+		if lerr != nil {
+			writeErr(w, http.StatusInternalServerError, lerr)
+			return
+		}
+		t, ok := st.Tasks[req.TaskID]
+		if !ok || t.ProjectID != p.ID {
+			writeErr(w, http.StatusBadRequest, fmt.Errorf("task %s not found in project %s", req.TaskID, p.ID))
+			return
+		}
+	}
 	if strings.TrimSpace(req.Claim) == "" {
 		writeErr(w, http.StatusBadRequest, errors.New("claim is required"))
 		return
@@ -929,6 +1107,18 @@ func (s *Server) createEvidence(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Outcome == "" {
 		req.Outcome = "NOT_APPLICABLE"
+	}
+	if !validEvidenceLevel(req.Level) {
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("invalid evidence level %q (expected E1..E6)", req.Level))
+		return
+	}
+	if !validEvidenceOutcome(req.Outcome) {
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("invalid outcome %q (expected PASS, FAIL, NOT_RUN, NOT_APPLICABLE)", req.Outcome))
+		return
+	}
+	if !validEvidenceClassification(req.Classification) {
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("invalid classification %q (expected VERIFIED, INFERRED, ASSUMED, UNKNOWN, NOT_TESTED, BLOCKED)", req.Classification))
+		return
 	}
 	var ev core.Evidence
 	err = s.Store.Update("EvidenceRecorded", func(st *core.State) error {
@@ -983,7 +1173,9 @@ func (s *Server) projectCircularReconstruct(w http.ResponseWriter, r *http.Reque
 	var req struct {
 		Save bool `json:"save"`
 	}
-	_ = decode(w, r, &req)
+	if !decodeOptional(w, r, &req) {
+		return
+	}
 
 	rec, err := circular.ReconstructContext(s.Root, p.ID)
 	if err != nil {
@@ -1197,6 +1389,15 @@ func (s *Server) projectCreateBacklogItem(w http.ResponseWriter, r *http.Request
 	req.ProjectID = p.ID
 	req.CreatedAt = time.Now().UTC()
 	req.UpdatedAt = time.Now().UTC()
+	// Internal linkage and accounting are owned by Praxion (promotion,
+	// discovery), never asserted by a client creating a backlog item.
+	req.TaskID = ""
+	req.ProblemID = ""
+	req.DiscoveryItemID = ""
+	req.EvidenceRefs = nil
+	req.CompletedAt = nil
+	req.ModelCostUSD = 0
+	req.ModelTokens = 0
 	if req.State == "" {
 		req.State = discovery.BacklogStateBacklog
 	}
@@ -1249,24 +1450,68 @@ func (s *Server) projectUpdateBacklogItem(w http.ResponseWriter, r *http.Request
 		writeErr(w, http.StatusNotFound, errors.New("backlog item not in project"))
 		return
 	}
-	var updates discovery.BacklogItem
+	var updates struct {
+		Title              *string  `json:"title"`
+		Description        *string  `json:"description"`
+		Category           *string  `json:"category"`
+		Priority           *int     `json:"priority"`
+		State              *string  `json:"state"`
+		Risk               *string  `json:"risk"`
+		Dependencies       []string `json:"dependencies"`
+		AcceptanceCriteria []string `json:"acceptance_criteria"`
+		AssignedWorker     *string  `json:"assigned_worker"`
+		AssignedSubproject *string  `json:"assigned_subproject"`
+		DiscoveryTTL       *string  `json:"discovery_ttl"`
+	}
 	if !decode(w, r, &updates) {
 		return
 	}
-	// Preserve ID and project
-	updates.ID = item.ID
-	updates.ProjectID = item.ProjectID
-	updates.CreatedAt = item.CreatedAt
-	updates.UpdatedAt = time.Now().UTC()
-	if err := discovery.ValidateBacklogItem(updates); err != nil {
+	// Merge provided fields onto the existing record so a partial update
+	// cannot erase links (task/problem/discovery), evidence or timestamps.
+	merged := *item
+	if updates.Title != nil {
+		merged.Title = *updates.Title
+	}
+	if updates.Description != nil {
+		merged.Description = *updates.Description
+	}
+	if updates.Category != nil {
+		merged.Category = *updates.Category
+	}
+	if updates.Priority != nil {
+		merged.Priority = *updates.Priority
+	}
+	if updates.State != nil {
+		merged.State = *updates.State
+	}
+	if updates.Risk != nil {
+		merged.Risk = *updates.Risk
+	}
+	if updates.Dependencies != nil {
+		merged.Dependencies = updates.Dependencies
+	}
+	if updates.AcceptanceCriteria != nil {
+		merged.AcceptanceCriteria = updates.AcceptanceCriteria
+	}
+	if updates.AssignedWorker != nil {
+		merged.AssignedWorker = *updates.AssignedWorker
+	}
+	if updates.AssignedSubproject != nil {
+		merged.AssignedSubproject = *updates.AssignedSubproject
+	}
+	if updates.DiscoveryTTL != nil {
+		merged.DiscoveryTTL = *updates.DiscoveryTTL
+	}
+	merged.UpdatedAt = time.Now().UTC()
+	if err := discovery.ValidateBacklogItem(merged); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	if err := s.Store.UpdateBacklogItem(&updates); err != nil {
+	if err := s.Store.UpdateBacklogItem(&merged); err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, updates)
+	writeJSON(w, http.StatusOK, merged)
 }
 
 func (s *Server) promoteBacklogItem(w http.ResponseWriter, r *http.Request) {
@@ -1291,7 +1536,9 @@ func (s *Server) promoteBacklogItem(w http.ResponseWriter, r *http.Request) {
 		SubprojectID string   `json:"subproject_id"`
 		Ready        bool     `json:"ready"`
 	}
-	_ = decode(w, r, &req)
+	if !decodeOptional(w, r, &req) {
+		return
+	}
 	task, err := s.Store.PromoteBacklogItem(itemID, core.Task{
 		Command: req.Command, Verify: req.Verify, SubprojectID: req.SubprojectID, TimeoutSeconds: 300,
 	}, s.Root, req.Ready)
@@ -1320,8 +1567,21 @@ func (s *Server) createWorker(w http.ResponseWriter, r *http.Request) {
 	}
 	req.ID = core.ID("wkr")
 	req.LastHeartbeat = time.Now().UTC()
+	// Load and assignment history are managed by slot claims and assignment
+	// completion, never asserted by a client at registration.
+	req.CurrentLoad = 0
 	if req.Status == "" {
 		req.Status = "AVAILABLE"
+	}
+	switch req.Status {
+	case "AVAILABLE", "BUSY", "OFFLINE":
+	default:
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("invalid worker status %q", req.Status))
+		return
+	}
+	if req.MaxLoad < 0 {
+		writeErr(w, http.StatusBadRequest, errors.New("max_load must be >= 0"))
+		return
 	}
 	if req.MaxLoad == 0 {
 		req.MaxLoad = 2
@@ -1343,15 +1603,8 @@ func (s *Server) getWorker(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) workerHeartbeat(w http.ResponseWriter, r *http.Request) {
-	workerID := r.PathValue("id")
-	worker, err := s.Store.GetWorkerProfile(workerID)
-	if err != nil {
+	if err := s.Store.TouchWorkerHeartbeat(r.PathValue("id")); err != nil {
 		writeErr(w, http.StatusNotFound, err)
-		return
-	}
-	worker.LastHeartbeat = time.Now().UTC()
-	if err := s.Store.SaveWorkerProfile(worker); err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
@@ -1393,7 +1646,9 @@ func (s *Server) completeAssignment(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		EvidenceID string `json:"evidence_id"`
 	}
-	_ = decode(w, r, &req)
+	if !decodeOptional(w, r, &req) {
+		return
+	}
 	eng := s.engine()
 	if err := eng.CompleteAssignment(r.PathValue("id"), req.EvidenceID); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
@@ -1548,6 +1803,7 @@ func (s *Server) listSubprojects(w http.ResponseWriter, r *http.Request) {
 			subs = append(subs, sp)
 		}
 	}
+	sort.Slice(subs, func(i, j int) bool { return subs[i].ID < subs[j].ID })
 	writeJSON(w, http.StatusOK, subs)
 }
 
@@ -1567,9 +1823,18 @@ func (s *Server) createSubproject(w http.ResponseWriter, r *http.Request) {
 	}
 	req.ID = core.ID("sp")
 	req.ProjectID = p.ID
+	// Integration is recorded only through IntegrateSubproject with evidence;
+	// a client cannot assert it on creation.
+	req.Integration = "NOT_INTEGRATED"
 	updateErr := s.Store.Update("SubprojectCreated", func(st *core.State) error {
+		for _, dep := range req.Dependencies {
+			d, ok := st.Subprojects[dep]
+			if !ok || d.ProjectID != p.ID {
+				return fmt.Errorf("unknown subproject dependency %s", dep)
+			}
+		}
 		st.Subprojects[req.ID] = req
-		return nil
+		return core.Validate(*st)
 	})
 	if updateErr != nil {
 		writeErr(w, http.StatusInternalServerError, updateErr)
@@ -1610,6 +1875,7 @@ func (s *Server) listRequirements(w http.ResponseWriter, r *http.Request) {
 			reqs = append(reqs, r)
 		}
 	}
+	sort.Slice(reqs, func(i, j int) bool { return reqs[i].ID < reqs[j].ID })
 	writeJSON(w, http.StatusOK, reqs)
 }
 
@@ -1803,6 +2069,23 @@ func (s *Server) updateProblem(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &req) {
 		return
 	}
+	if req.TaskID != "" {
+		pr, perr := s.Store.GetProblem(id)
+		if perr != nil {
+			writeErr(w, http.StatusNotFound, perr)
+			return
+		}
+		st, _, lerr := s.Store.Load()
+		if lerr != nil {
+			writeErr(w, http.StatusInternalServerError, lerr)
+			return
+		}
+		t, ok := st.Tasks[req.TaskID]
+		if !ok || t.ProjectID != pr.ProjectID {
+			writeErr(w, http.StatusBadRequest, fmt.Errorf("task %s not found in problem project", req.TaskID))
+			return
+		}
+	}
 	err := s.Store.UpdateProblem(id, "ProblemUpdated", func(p *core.Problem) error {
 		if req.Description != "" {
 			p.Description = req.Description
@@ -1816,11 +2099,14 @@ func (s *Server) updateProblem(w http.ResponseWriter, r *http.Request) {
 		if req.Severity != "" {
 			p.Severity = req.Severity
 		}
-		if req.Priority != nil {
-			p.Priority = *req.Priority
-		}
 		if req.Risk != "" {
 			p.Risk = req.Risk
+		}
+		if verr := core.ValidateProblem(p); verr != nil {
+			return verr
+		}
+		if req.Priority != nil {
+			p.Priority = *req.Priority
 		}
 		if req.RootCause != "" {
 			p.RootCause = req.RootCause
@@ -1889,7 +2175,9 @@ func (s *Server) promoteProblem(w http.ResponseWriter, r *http.Request) {
 		Model   string   `json:"model"`
 		Prompt  string   `json:"prompt"`
 	}
-	_ = decode(w, r, &req)
+	if !decodeOptional(w, r, &req) {
+		return
+	}
 	t := core.Task{Command: req.Command, Verify: req.Verify, TimeoutSeconds: 300}
 	if req.Autofix {
 		proj, perr := s.findProject(prob.ProjectID)
@@ -1917,7 +2205,10 @@ func (s *Server) promoteProblem(w http.ResponseWriter, r *http.Request) {
 		if len(t.Verify) == 0 {
 			t.Verify = []string{"sh", "-c", "go test ./..."}
 		}
-		t.Risk = "R1"
+		t.Risk = prob.Risk
+		if t.Risk == "" {
+			t.Risk = "R1"
+		}
 	}
 	task, err := s.Store.PromoteProblem(id, t, s.Root, req.Ready)
 	if err != nil {

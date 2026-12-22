@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"strings"
 	"time"
@@ -44,6 +45,7 @@ func Verify(ctx context.Context, root, command string, timeout time.Duration) (V
 	start := time.Now()
 	cmd := exec.CommandContext(cctx, argv[0], argv[1:]...)
 	cmd.Dir = root
+	cmd.Env = verificationEnvironment()
 	cmd.WaitDelay = 5 * time.Second
 	out, err := cmd.CombinedOutput()
 	res := VerificationResult{Command: command, DurationMS: time.Since(start).Milliseconds()}
@@ -74,4 +76,17 @@ func tailExcerpt(s string, max int) string {
 		return s
 	}
 	return "…" + s[len(s)-max:]
+}
+
+// verificationEnvironment returns the minimal environment for allow-listed
+// verification commands: provider credentials and other host secrets must not
+// reach workspace-controlled build/test processes or their captured output.
+func verificationEnvironment() []string {
+	var env []string
+	for _, name := range []string{"PATH", "HOME", "TMPDIR"} {
+		if v, ok := os.LookupEnv(name); ok {
+			env = append(env, name+"="+v)
+		}
+	}
+	return env
 }

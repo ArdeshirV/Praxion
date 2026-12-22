@@ -544,6 +544,11 @@ func (s Store) Restore(src string) (preRestore string, err error) {
 
 // SaveDiscoveryItems saves discovery items to state.
 func (s Store) SaveDiscoveryItems(items []discovery.DiscoveryItem) error {
+	for _, item := range items {
+		if err := discovery.ValidateDiscoveryItem(item); err != nil {
+			return fmt.Errorf("discovery item %s: %w", item.ID, err)
+		}
+	}
 	return s.Update("DiscoveryItemsSaved", func(st *State) error {
 		for _, item := range items {
 			st.DiscoveryItems[item.ID] = item
@@ -567,8 +572,15 @@ func (s Store) GetDiscoveryItems(projectID string) ([]discovery.DiscoveryItem, e
 	return items, nil
 }
 
-// SaveBacklogItems saves backlog items to state.
+// SaveBacklogItems saves backlog items to state after deterministic validation
+// (valid state, priority and R-class risk), so malformed model or client data
+// cannot become authoritative backlog state.
 func (s Store) SaveBacklogItems(items []discovery.BacklogItem) error {
+	for _, item := range items {
+		if err := discovery.ValidateBacklogItem(item); err != nil {
+			return fmt.Errorf("backlog item %s: %w", item.ID, err)
+		}
+	}
 	return s.Update("BacklogItemsSaved", func(st *State) error {
 		for _, item := range items {
 			item.UpdatedAt = time.Now().UTC()
@@ -590,7 +602,7 @@ func (s Store) GetBacklogItems(projectID string, states []string) ([]discovery.B
 		stateSet[s] = true
 	}
 	for _, item := range st.BacklogItems {
-		if projectID != "" && item.ProjectID != "" && item.ProjectID != projectID {
+		if projectID != "" && item.ProjectID != projectID {
 			continue
 		}
 		if len(states) == 0 || stateSet[item.State] {
@@ -615,6 +627,9 @@ func (s Store) GetBacklogItem(id string) (*discovery.BacklogItem, error) {
 
 // UpdateBacklogItem updates a single backlog item.
 func (s Store) UpdateBacklogItem(item *discovery.BacklogItem) error {
+	if err := discovery.ValidateBacklogItem(*item); err != nil {
+		return err
+	}
 	return s.Update("BacklogItemUpdated", func(st *State) error {
 		item.UpdatedAt = time.Now().UTC()
 		st.BacklogItems[item.ID] = *item
@@ -624,6 +639,15 @@ func (s Store) UpdateBacklogItem(item *discovery.BacklogItem) error {
 
 // SaveWorkerProfile saves a worker profile.
 func (s Store) SaveWorkerProfile(w *discovery.WorkerProfile) error {
+	if w.Status == "" {
+		w.Status = "AVAILABLE"
+	}
+	if w.MaxLoad == 0 {
+		w.MaxLoad = 2
+	}
+	if err := discovery.ValidateWorkerProfile(*w); err != nil {
+		return err
+	}
 	return s.Update("WorkerProfileSaved", func(st *State) error {
 		st.WorkerProfiles[w.ID] = *w
 		return nil
@@ -784,11 +808,16 @@ func (s Store) SaveExecution(exec *Execution) error {
 	}
 	defer db.Close()
 	now := time.Now().UTC().Format(time.RFC3339Nano)
-	command := strings.Join(exec.Command, " ")
-	var prevStart, prevWorker, prevHarness, prevModel, prevCommand, prevCreated, prevFailureKind string
-	prevStart, prevWorker, prevHarness, prevModel, prevCommand, prevCreated, prevFailureKind = "", "", "", "", "", "", ""
-	row := db.QueryRow(`SELECT started_at, COALESCE(worker_id,''), COALESCE(harness_id,''), COALESCE(model_id,''), COALESCE(command,''), COALESCE(created_at,''), COALESCE(failure_kind,'') FROM executions WHERE id=?`, exec.ID)
-	exists := row.Scan(&prevStart, &prevWorker, &prevHarness, &prevModel, &prevCommand, &prevCreated, &prevFailureKind) == nil
+	command := ""
+	if len(exec.Command) > 0 {
+		if b, jerr := json.Marshal(exec.Command); jerr == nil {
+			command = string(b)
+		}
+	}
+	var prevStart, prevWorker, prevHarness, prevModel, prevCommand, prevCreated, prevFailureKind, prevOutput, prevResult string
+	prevStart, prevWorker, prevHarness, prevModel, prevCommand, prevCreated, prevFailureKind, prevOutput, prevResult = "", "", "", "", "", "", "", "", ""
+	row := db.QueryRow(`SELECT started_at, COALESCE(worker_id,''), COALESCE(harness_id,''), COALESCE(model_id,''), COALESCE(command,''), COALESCE(created_at,''), COALESCE(failure_kind,''), COALESCE(output,''), COALESCE(result,'') FROM executions WHERE id=?`, exec.ID)
+	exists := row.Scan(&prevStart, &prevWorker, &prevHarness, &prevModel, &prevCommand, &prevCreated, &prevFailureKind, &prevOutput, &prevResult) == nil
 	startedAt := exec.StartedAt.Format(time.RFC3339Nano)
 	if exec.StartedAt.IsZero() {
 		if exists && prevStart != "" {
@@ -807,12 +836,22 @@ func (s Store) SaveExecution(exec *Execution) error {
 	if model == "" {
 		model = prevModel
 	}
-	if command == "" {
+	if len(exec.Command) == 0 && prevCommand != "" {
 		command = prevCommand
 	}
 	failureKind := exec.FailureKind
 	if failureKind == "" {
 		failureKind = prevFailureKind
+	}
+	// A partial update (e.g. crash reconciliation marking INTERRUPTED) must not
+	// erase already-recorded output or result text.
+	output := exec.Output
+	if output == "" {
+		output = prevOutput
+	}
+	result := exec.Result
+	if result == "" {
+		result = prevResult
 	}
 	createdAt := now
 	if exists && prevCreated != "" {
@@ -827,8 +866,23 @@ func (s Store) SaveExecution(exec *Execution) error {
 			harness_id=excluded.harness_id, model_id=excluded.model_id,
 			failure_kind=excluded.failure_kind`,
 		exec.ID, exec.ProjectID, exec.TaskID, exec.Status, startedAt,
-		timeFormatPtr(exec.EndedAt), exec.Result, exec.Error, exec.EvidenceID, command, exec.Output, exec.ExitCode, createdAt, worker, harness, model, failureKind)
+		timeFormatPtr(exec.EndedAt), result, exec.Error, exec.EvidenceID, command, output, exec.ExitCode, createdAt, worker, harness, model, failureKind)
 	return err
+}
+
+// decodeCommand reads the persisted argv. New records store a JSON array;
+// legacy space-joined rows fall back to whitespace splitting.
+func decodeCommand(s string) []string {
+	if s == "" {
+		return nil
+	}
+	if strings.HasPrefix(s, "[") {
+		var argv []string
+		if json.Unmarshal([]byte(s), &argv) == nil {
+			return argv
+		}
+	}
+	return strings.Split(s, " ")
 }
 
 func timeFormatPtr(t *time.Time) interface{} {
@@ -870,10 +924,7 @@ func (s Store) GetExecution(id string) (*Execution, error) {
 	if exitCode.Valid {
 		exec.ExitCode = int(exitCode.Int64)
 	}
-	exec.Command = strings.Split(commandStr, " ")
-	if len(exec.Command) == 1 && exec.Command[0] == "" {
-		exec.Command = nil
-	}
+	exec.Command = decodeCommand(commandStr)
 	return &exec, nil
 }
 
@@ -923,10 +974,7 @@ func (s Store) ListExecutions(projectID string, status string) ([]Execution, err
 		if exitCode.Valid {
 			exec.ExitCode = int(exitCode.Int64)
 		}
-		exec.Command = strings.Split(commandStr, " ")
-		if len(exec.Command) == 1 && exec.Command[0] == "" {
-			exec.Command = nil
-		}
+		exec.Command = decodeCommand(commandStr)
 		executions = append(executions, exec)
 	}
 	return executions, rows.Err()
@@ -1051,6 +1099,21 @@ func (s Store) ReleaseWorkerSlot(workerID string) error {
 	})
 }
 
+// TouchWorkerHeartbeat updates only the heartbeat timestamp of a worker inside
+// the journaled transaction, so a heartbeat cannot overwrite concurrent load
+// or status changes made by slot claims/releases.
+func (s Store) TouchWorkerHeartbeat(workerID string) error {
+	return s.Update("WorkerHeartbeat", func(st *State) error {
+		w, ok := st.WorkerProfiles[workerID]
+		if !ok {
+			return fmt.Errorf("worker %s not found", workerID)
+		}
+		w.LastHeartbeat = time.Now().UTC()
+		st.WorkerProfiles[workerID] = w
+		return nil
+	})
+}
+
 // MarkStaleWorkers marks workers whose heartbeat is older than staleAfter as
 // OFFLINE and releases their load slots. It returns the affected worker IDs
 // so their assignments can be reconciled.
@@ -1074,6 +1137,105 @@ func (s Store) MarkStaleWorkers(staleAfter time.Duration) ([]string, error) {
 	return stale, err
 }
 
+// AssignBacklogToWorker atomically validates worker availability/capacity and
+// backlog state, claims one worker slot, links the backlog item, and records
+// the assignment in a single journaled transaction.
+func (s Store) AssignBacklogToWorker(workerID, backlogID, subprojectID string, staleAfter time.Duration) (*discovery.Assignment, error) {
+	var out discovery.Assignment
+	err := s.Update("BacklogAssigned", func(st *State) error {
+		w, ok := st.WorkerProfiles[workerID]
+		if !ok {
+			return fmt.Errorf("worker %s not found", workerID)
+		}
+		if w.Status == "OFFLINE" {
+			return fmt.Errorf("worker %s is offline", workerID)
+		}
+		if staleAfter > 0 && !w.LastHeartbeat.IsZero() && time.Since(w.LastHeartbeat) > staleAfter {
+			return fmt.Errorf("worker %s is stale (no heartbeat for %s)", workerID, time.Since(w.LastHeartbeat).Round(time.Second))
+		}
+		if w.MaxLoad <= 0 {
+			w.MaxLoad = 1
+		}
+		if w.CurrentLoad >= w.MaxLoad {
+			return fmt.Errorf("worker %s at max load (%d/%d)", workerID, w.CurrentLoad, w.MaxLoad)
+		}
+		b, ok := st.BacklogItems[backlogID]
+		if !ok {
+			return fmt.Errorf("backlog item %s not found", backlogID)
+		}
+		if b.State != discovery.BacklogStateBacklog && b.State != discovery.BacklogStateReady {
+			return fmt.Errorf("backlog item not assignable: state=%s", b.State)
+		}
+		if subprojectID != "" {
+			sp, ok := st.Subprojects[subprojectID]
+			if !ok || (b.ProjectID != "" && sp.ProjectID != b.ProjectID) {
+				return fmt.Errorf("subproject %s not in backlog item project", subprojectID)
+			}
+		}
+		now := time.Now().UTC()
+		w.CurrentLoad++
+		w.Status = "BUSY"
+		st.WorkerProfiles[workerID] = w
+		b.State = discovery.BacklogStateAssigned
+		b.AssignedWorker = workerID
+		b.AssignedSubproject = subprojectID
+		b.UpdatedAt = now
+		st.BacklogItems[backlogID] = b
+		out = discovery.Assignment{
+			ID: ID("asg"), WorkerID: workerID, BacklogItemID: backlogID,
+			SubprojectID: subprojectID, AssignedAt: now, Status: "ASSIGNED",
+		}
+		st.Assignments[out.ID] = out
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// CompleteAssignmentAtomically marks an assignment COMPLETED, releases the
+// worker slot, and marks the linked backlog item completed in one transaction.
+// Double completion is refused; a supplied evidence id must reference an
+// existing evidence record.
+func (s Store) CompleteAssignmentAtomically(assignmentID, evidenceID string) error {
+	return s.Update("AssignmentCompleted", func(st *State) error {
+		a, ok := st.Assignments[assignmentID]
+		if !ok {
+			return fmt.Errorf("assignment %s not found", assignmentID)
+		}
+		if a.Status == "COMPLETED" || a.Status == "CANCELLED" {
+			return fmt.Errorf("assignment %s already %s", assignmentID, a.Status)
+		}
+		if evidenceID != "" {
+			if _, ok := st.Evidence[evidenceID]; !ok {
+				return fmt.Errorf("evidence %s not found", evidenceID)
+			}
+		}
+		now := time.Now().UTC()
+		a.Status = "COMPLETED"
+		a.CompletedAt = &now
+		a.EvidenceID = evidenceID
+		st.Assignments[assignmentID] = a
+		if w, ok := st.WorkerProfiles[a.WorkerID]; ok {
+			if w.CurrentLoad > 0 {
+				w.CurrentLoad--
+			}
+			if w.CurrentLoad == 0 && w.Status == "BUSY" {
+				w.Status = "AVAILABLE"
+			}
+			st.WorkerProfiles[a.WorkerID] = w
+		}
+		if b, ok := st.BacklogItems[a.BacklogItemID]; ok {
+			b.State = discovery.BacklogStateCompleted
+			b.CompletedAt = &now
+			b.UpdatedAt = now
+			st.BacklogItems[a.BacklogItemID] = b
+		}
+		return nil
+	})
+}
+
 // Problem persistence.
 
 // CreateProblem persists a new problem (status defaults to DISCOVERED). It
@@ -1082,6 +1244,9 @@ func (s Store) MarkStaleWorkers(staleAfter time.Duration) ([]string, error) {
 func (s Store) CreateProblem(p Problem) (Problem, error) {
 	if strings.TrimSpace(p.Title) == "" {
 		return Problem{}, errors.New("problem title is required")
+	}
+	if err := ValidateProblem(&p); err != nil {
+		return Problem{}, err
 	}
 	var created Problem
 	err := s.Update("ProblemCreated", func(st *State) error {
@@ -1092,7 +1257,7 @@ func (s Store) CreateProblem(p Problem) (Problem, error) {
 		}
 		for _, existing := range st.Problems {
 			if existing.ProjectID == p.ProjectID && strings.EqualFold(strings.TrimSpace(existing.Title), strings.TrimSpace(p.Title)) &&
-				existing.Status != ProblemVerified && existing.Status != ProblemRejected && existing.Status != ProblemWontFix {
+				existing.Status != ProblemResolved && existing.Status != ProblemVerified && existing.Status != ProblemRejected && existing.Status != ProblemWontFix {
 				return fmt.Errorf("duplicate open problem: %s", existing.ID)
 			}
 		}
@@ -1264,6 +1429,9 @@ func (s Store) PromoteProblem(problemID string, task Task, workspaceRoot string,
 		if task.Risk == "" {
 			task.Risk = "R1"
 		}
+		if !ValidRisk(task.Risk) {
+			return fmt.Errorf("invalid task risk %q", task.Risk)
+		}
 		if task.Priority == 0 {
 			task.Priority = p.Priority
 		}
@@ -1340,6 +1508,9 @@ func (s Store) PromoteBacklogItem(backlogID string, task Task, workspaceRoot str
 		}
 		if task.Risk == "" {
 			task.Risk = "R1"
+		}
+		if !ValidRisk(task.Risk) {
+			return fmt.Errorf("invalid task risk %q", task.Risk)
 		}
 		if task.Priority == 0 {
 			task.Priority = b.Priority
