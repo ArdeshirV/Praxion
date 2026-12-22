@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -1763,6 +1764,9 @@ func (a *App) cmdServe(args []string) int {
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
+	if err := validateListenAddr(*addr, os.Getenv("PRAXION_API_TOKEN") != ""); err != nil {
+		exitErr(err)
+	}
 	srv := api.New(a.store, a.cfg, a.root)
 	httpSrv := &http.Server{
 		Addr:              *addr,
@@ -1791,6 +1795,28 @@ func (a *App) cmdServe(args []string) int {
 		fmt.Println("praxion API stopped")
 	}
 	return 0
+}
+
+// validateListenAddr refuses a non-loopback listen address when bearer token
+// authentication is not configured, so the local API (which can execute
+// commands and create tasks) is never exposed unauthenticated off-host.
+func validateListenAddr(addr string, tokenSet bool) error {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return fmt.Errorf("invalid listen address %q: %w", addr, err)
+	}
+	if tokenSet {
+		return nil
+	}
+	if host == "" || host == "0.0.0.0" || host == "::" || host == "[::]" {
+		return errors.New("refusing to listen on all interfaces without PRAXION_API_TOKEN; bind 127.0.0.1 or set a token")
+	}
+	if ip := net.ParseIP(host); ip == nil || !ip.IsLoopback() {
+		if host != "localhost" {
+			return fmt.Errorf("refusing non-loopback listen address %q without PRAXION_API_TOKEN", host)
+		}
+	}
+	return nil
 }
 
 func (a *App) skillRoots() []string {

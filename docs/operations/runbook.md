@@ -79,6 +79,7 @@ Validate with `praxion config validate`.
 
 ```sh
 praxion serve --addr 127.0.0.1:7331   # set PRAXION_API_TOKEN to require auth
+# non-loopback addresses are refused unless PRAXION_API_TOKEN is set
 curl -s localhost:7331/health
 curl -s -X POST localhost:7331/projects -d '{"name":"p","objective":"o"}'
 curl -s -X POST localhost:7331/executions -d '{"project_id":"<id>"}'

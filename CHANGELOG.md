@@ -1,5 +1,15 @@
 # 📜 Changelog
 
+## 0.22.46 — 2026-12-22
+
+### Fixed — local API exposure guard
+- `praxion serve` refuses non-loopback listen addresses (`0.0.0.0`, `:port`,
+  LAN IPs) unless `PRAXION_API_TOKEN` is configured: the REST API can create
+  tasks and execute commands, so it must not be exposed off-host
+  unauthenticated. Loopback binds remain unchanged.
+- Test `TestValidateListenAddr`.
+
+
 ## 0.22.45 — 2026-12-22
 
 ### Fixed — legacy model spending honesty
