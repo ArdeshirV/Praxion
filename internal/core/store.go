@@ -351,7 +351,29 @@ func (s Store) checkpointRestore(cp State, id, projectID string, now time.Time) 
 		if err := db.QueryRow("SELECT revision, data FROM state WHERE id=1").Scan(&rev, &curData); err != nil {
 			return fmt.Errorf("load state: %w", err)
 		}
-		b, err := json.Marshal(cp)
+		// The financial ledger is monotonic and must not be rewound by a
+		// state rollback: preserve current spent/reserved values for projects
+		// that survive the restore so a checkpoint cannot erase recorded model
+		// spend or in-flight reservations.
+		merged := cp
+		var cur State
+		if err := json.Unmarshal([]byte(curData), &cur); err == nil {
+			if merged.Projects == nil {
+				merged.Projects = map[string]Project{}
+			}
+			for pid, cpProj := range merged.Projects {
+				if curProj, ok := cur.Projects[pid]; ok {
+					if curProj.SpentUSD > cpProj.SpentUSD {
+						cpProj.SpentUSD = curProj.SpentUSD
+					}
+					if curProj.ReservedUSD > cpProj.ReservedUSD {
+						cpProj.ReservedUSD = curProj.ReservedUSD
+					}
+					merged.Projects[pid] = cpProj
+				}
+			}
+		}
+		b, err := json.Marshal(merged)
 		if err != nil {
 			return err
 		}

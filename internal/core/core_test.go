@@ -743,8 +743,8 @@ func TestDigestIgnoresAttemptRuntimeButCoversPackage(t *testing.T) {
 }
 
 func TestVersionMatchesRelease(t *testing.T) {
-	if Version != "0.22.51" {
-		t.Fatalf("core.Version=%q must match VERSION 0.22.51", Version)
+	if Version != "0.22.52" {
+		t.Fatalf("core.Version=%q must match VERSION 0.22.52", Version)
 	}
 }
 
@@ -980,5 +980,49 @@ func TestExecutionPartialUpdatePreservesOutput(t *testing.T) {
 	}
 	if got.Output != "partial log" || got.Result != "running" || got.Status != "INTERRUPTED" {
 		t.Fatalf("partial update erased recorded fields: %+v", got)
+	}
+}
+
+func TestCheckpointRestorePreservesFinancialLedger(t *testing.T) {
+	s := newTestStore(t)
+	if err := s.Update("P", func(st *State) error {
+		st.Projects["p"] = Project{ID: "p", Name: "p", Development: "ACTIVE", SpentUSD: 1, ReservedUSD: 0.5}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CreateCheckpoint("p"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Update("Spend", func(st *State) error {
+		p := st.Projects["p"]
+		p.SpentUSD = 5
+		p.ReservedUSD = 2
+		st.Projects["p"] = p
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Find the checkpoint for p.
+	db, err := s.open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cpID string
+	if err := db.QueryRow(`SELECT id FROM checkpoints WHERE project_id='p' ORDER BY at DESC LIMIT 1`).Scan(&cpID); err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	db.Close()
+	if _, err := s.RestoreCheckpoint(cpID, "p"); err != nil {
+		t.Fatal(err)
+	}
+	st, _, err := s.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := st.Projects["p"]
+	if p.SpentUSD != 5 || p.ReservedUSD != 2 {
+		t.Fatalf("checkpoint restore rewound financial ledger: spent=%v reserved=%v", p.SpentUSD, p.ReservedUSD)
 	}
 }

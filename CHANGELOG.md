@@ -1,5 +1,15 @@
 # 📜 Changelog
 
+## 0.22.52 — 2026-12-22
+
+### Fixed — checkpoint restore preserves the financial ledger
+- `RestoreCheckpoint` no longer rewinds project `spent_usd` / `reserved_usd`:
+  the monotonic accounting totals are preserved across a state rollback so a
+  checkpoint cannot erase recorded model spend or in-flight reservations
+  (restoring old task state still works).
+- Test `TestCheckpointRestorePreservesFinancialLedger`.
+
+
 ## 0.22.51 — 2026-12-22
 
 ### Fixed — interrupted reservation reconciliation distinguishes never-dispatched
