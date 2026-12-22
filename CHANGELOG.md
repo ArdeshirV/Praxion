@@ -1,5 +1,16 @@
 # 📜 Changelog
 
+## 0.22.53 — 2026-12-22
+
+### Fixed — conservative budget accounting for failed dispatched paid calls
+- A dispatched API-router call that fails ambiguously (timeout, connection
+  loss, 5xx, malformed body, cancellation) now charges the conservative
+  estimate to the project budget ledger (when the endpoint has a cost) while
+  reserving it; only proven pre-dispatch failures release the reservation
+  without charge. Reported success usage continues to charge actual cost.
+- Test `TestFailedDispatchedAPICallChargesConservativeBudgetEstimate`.
+
+
 ## 0.22.52 — 2026-12-22
 
 ### Fixed — checkpoint restore preserves the financial ledger

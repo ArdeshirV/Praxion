@@ -501,3 +501,35 @@ func TestCrashRecoveryReconcilesPaidReservationConservatively(t *testing.T) {
 		t.Fatalf("remaining ceiling must account for the interrupted estimate: %v", auth.RemainingCost())
 	}
 }
+
+func TestFailedDispatchedAPICallChargesConservativeBudgetEstimate(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+		io.WriteString(w, `{"error":"bad gateway"}`)
+	}))
+	defer srv.Close()
+	cfg := `{"schema_version":1,"endpoints":[{"id":"ep-free","provider":"prov","base_url":"SERVER0/v1","model":"m","billing":"FREE","capabilities":["code"],"context_window":32000,"cost_per_1k_in":1,"cost_per_1k_out":1}]}`
+	e, p, _ := apiRouterEngine(t, cfg, []*httptest.Server{srv})
+	if err := e.Store.Update("BudgetSet", func(st *core.State) error {
+		pr := st.Projects[p]
+		pr.BudgetUSD = 10
+		st.Projects[p] = pr
+		st.Tasks["t"] = core.Task{ID: "t", ProjectID: p, State: "READY", Mode: "model", Model: "auto", Prompt: "x",
+			Capabilities: []string{"code"}, Category: "code_generation", Workspace: t.TempDir(), MaxRetries: 0, TimeoutSeconds: 60, Risk: "R1",
+			ExpectedTokens: 1000}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_, err := e.RunOnce(context.Background(), p, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, spent, reserved, err := e.Store.ProjectBudget(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if spent <= 0 || reserved != 0 {
+		t.Fatalf("ambiguous dispatched failure must be charged conservatively and release reservation: spent=%v reserved=%v", spent, reserved)
+	}
+}

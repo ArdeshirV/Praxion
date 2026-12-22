@@ -133,23 +133,27 @@ func (e Engine) runModelTaskViaAPIRouter(ctx context.Context, t core.Task, proje
 			}
 			obs.LatencyMS, obs.LatencyReported = latency.Milliseconds(), true
 			_ = router.RecordExecution(projectID, obs)
+			// Only failures that conclusively prove the request never left the
+			// process release the reservation. Credential lookup and local
+			// context-window validation happen before any HTTP call; every
+			// other failure (timeout, connection drop, HTTP status, malformed
+			// body, cancellation) may have been billed and is conservatively
+			// retained in both the reservation and the project budget ledger.
+			preDispatch := false
+			if f := models.AsFailure(callErr); f != nil &&
+				(f.Kind == models.KindCredentialMissing || f.Kind == models.KindContextExhausted) {
+				preDispatch = true
+			}
+			failSpend := endpointEstimate(ep, req.EstimateTokens)
+			if preDispatch {
+				failSpend = 0
+			}
 			if budgeted {
-				_ = e.Store.ReconcileBudget(projectID, reserved, 0)
+				_ = e.Store.ReconcileBudget(projectID, reserved, failSpend)
+			} else if failSpend > 0 {
+				_ = e.Store.RecordProjectSpend(projectID, failSpend)
 			}
 			if paid {
-				// Only failures that conclusively prove the request never left
-				// the process release the reservation. Credential lookup and
-				// local context-window validation happen before any HTTP call;
-				// every other failure (timeout, connection drop, HTTP status,
-				// malformed body, cancellation) is conservatively retained.
-				preDispatch := false
-				if f := models.AsFailure(callErr); f != nil &&
-					(f.Kind == models.KindCredentialMissing || f.Kind == models.KindContextExhausted) {
-					preDispatch = true
-				}
-				// Conservative accounting: an ambiguous or dispatched failure
-				// keeps its estimated reservation consumed; only an
-				// authoritative pre-dispatch failure releases it.
 				_ = router.PaidAuth.FinalizeReservation(reservation.ID, apirouter.FinalizeOutcome{
 					Success: false, PreDispatchError: preDispatch,
 					Note: "paid attempt failed: " + callErr.Error(),
