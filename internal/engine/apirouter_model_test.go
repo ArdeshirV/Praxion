@@ -143,6 +143,18 @@ func TestAPIRouterModelTaskPaidRequiresAuthAndBudget(t *testing.T) {
 	if auth.UsedTokens == 0 {
 		t.Fatalf("authorized usage not recorded: %+v", auth)
 	}
+	// Reservation reconciled with reported usage and estimate released.
+	res, rerr := r.PaidAuth.ListReservations(p, "t")
+	if rerr != nil || len(res) == 0 {
+		t.Fatalf("reservation not recorded: %+v err=%v", res, rerr)
+	}
+	last := res[len(res)-1]
+	if last.State != apirouter.ResSucceededReported || !last.UsageReported || last.ReconciledAt == nil {
+		t.Fatalf("reservation not reconciled with reported usage: %+v", last)
+	}
+	if auth.EstimatedCostUSD > 1e-9 {
+		t.Fatalf("reported usage must release the estimated reservation exactly once: %+v", auth)
+	}
 }
 
 func writeFile(path, body string) error {
@@ -318,5 +330,50 @@ func TestPaidUnknownUsageCountsEstimateAgainstCeiling(t *testing.T) {
 	dec, sel, _ := r.Select(p, apirouter.TaskRequirement{TaskID: "t", Capabilities: []string{"code"}, EstimateTokens: 500})
 	if dec.Routed {
 		t.Fatalf("exhausted-by-estimate authorization must reject further calls: %s %+v", sel, dec)
+	}
+}
+
+func TestPaidFailoverRequiresOwnAuthorization(t *testing.T) {
+	bad := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		io.WriteString(w, `{"error":"down"}`)
+	}))
+	defer bad.Close()
+	good := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"choices":[{"message":{"content":"ok"}}],"usage":{"prompt_tokens":10,"completion_tokens":5}}`)
+	}))
+	defer good.Close()
+	cfg := `{"schema_version":1,"endpoints":[
+		{"id":"ep-a","provider":"p1","base_url":"SERVER0/v1","model":"m","billing":"PAID","capabilities":["code"],"context_window":32000,"cost_per_1k_in":1,"cost_per_1k_out":1},
+		{"id":"ep-b","provider":"p2","base_url":"SERVER1/v1","model":"m","billing":"PAID","capabilities":["code"],"context_window":32000,"cost_per_1k_in":1,"cost_per_1k_out":1}
+	]}`
+	e, p, r := apiRouterEngine(t, cfg, []*httptest.Server{bad, good})
+	// Authorize only ep-a: when it fails, ep-b must NOT be used as an
+	// unauthorized paid fallback.
+	if _, err := r.PaidAuth.AuthorizePaid(apirouter.PaidAuthorization{ProjectID: p, TaskID: "t", EndpointID: "ep-a", MaxCostUSD: 1, MaxTokens: 5000}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Store.Update("TaskCreated", func(st *core.State) error {
+		st.Tasks["t"] = core.Task{ID: "t", ProjectID: p, State: "READY", Mode: "model", Model: "auto", Prompt: "x",
+			Capabilities: []string{"code"}, Category: "code_generation", Workspace: t.TempDir(), MaxRetries: 1, TimeoutSeconds: 60, Risk: "R1",
+			ExpectedTokens: 1000}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	reports, err := e.RunOnce(context.Background(), p, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rep := range reports {
+		if rep.Outcome == "COMPLETED" {
+			t.Fatalf("unauthorized paid failover must not complete the task: %+v", reports)
+		}
+	}
+	// ep-a has a failed reservation; ep-b must have none.
+	resA, _ := r.PaidAuth.ListReservations(p, "t")
+	if len(resA) != 1 || resA[0].EndpointID != "ep-a" {
+		t.Fatalf("only the authorized endpoint may be dispatched: %+v", resA)
 	}
 }

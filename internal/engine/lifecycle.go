@@ -167,6 +167,18 @@ func (e Engine) Recover(projectID string) (requeued, preserved []string, err err
 					})
 				}
 			}
+			// Reconcile any outstanding paid reservations of the dead execution.
+			if e.APIRouter != nil && e.APIRouter.PaidAuth != nil {
+				if execs, lerr := e.Store.ListExecutions(t.ProjectID, ""); lerr == nil {
+					dead := map[string]bool{}
+					for _, ex := range execs {
+						if ex.TaskID == t.ID && (ex.Status == "INTERRUPTED" || ex.Status == "RUNNING") {
+							dead[ex.ID] = true
+						}
+					}
+					_, _ = e.APIRouter.PaidAuth.ReconcileInterruptedReservations(t.ProjectID, dead)
+				}
+			}
 			// The verification already passes in the workspace: complete the
 			// task with truthful VERIFIED evidence instead of leaving it
 			// REVIEW_REQUIRED where no cycle would advance it.
@@ -213,14 +225,19 @@ func (e Engine) Recover(projectID string) (requeued, preserved []string, err err
 		}
 		requeued = append(requeued, t.ID)
 		// Reconcile the persisted execution record: a dead executor's RUNNING
-		// execution becomes INTERRUPTED (it did not complete; it was not cancelled
-		// by a user either).
+		// execution becomes INTERRUPTED (it did not complete; it was not
+		// cancelled by a user either). Outstanding paid reservations of the
+		// dead execution become OUTCOME_UNKNOWN and keep their conservative
+		// estimate consumed — a missing executor never proves the request was
+		// not sent or not billed.
 		if execs, lerr := e.Store.ListExecutions(t.ProjectID, "RUNNING"); lerr == nil {
 			endedAt := time.Now().UTC()
+			deadExecs := map[string]bool{}
 			for _, ex := range execs {
 				if ex.TaskID != t.ID {
 					continue
 				}
+				deadExecs[ex.ID] = true
 				_ = e.Store.SaveExecution(&core.Execution{
 					ID:        ex.ID,
 					ProjectID: ex.ProjectID,
@@ -229,6 +246,9 @@ func (e Engine) Recover(projectID string) (requeued, preserved []string, err err
 					EndedAt:   &endedAt,
 					Error:     "executor process died before completion",
 				})
+			}
+			if e.APIRouter != nil && e.APIRouter.PaidAuth != nil && len(deadExecs) > 0 {
+				_, _ = e.APIRouter.PaidAuth.ReconcileInterruptedReservations(t.ProjectID, deadExecs)
 			}
 		}
 	}

@@ -58,8 +58,11 @@ func (e Engine) runModelTaskViaAPIRouter(ctx context.Context, t core.Task, proje
 		}
 		// Persist every routing decision (selected, rejected or unroutable) for
 		// auditability. Payload contains only candidate IDs, scores, stats and
-		// reasons — no prompts or credentials.
-		_ = router.RecordDecision(projectID, t.ID, dec)
+		// reasons — no prompts or credentials. An audit persistence failure
+		// must not silently allow an unrecorded dispatch.
+		if derr := router.RecordDecision(projectID, t.ID, dec); derr != nil {
+			return core.Evidence{}, fmt.Errorf("routing decision audit failed: %w", derr)
+		}
 		if !dec.Routed {
 			if lastErr != nil {
 				return core.Evidence{}, lastErr
@@ -67,31 +70,30 @@ func (e Engine) runModelTaskViaAPIRouter(ctx context.Context, t core.Task, proje
 			return core.Evidence{}, fmt.Errorf("api router: %s", dec.Reason)
 		}
 		ep, _ := router.Cfg.EndpointByID(endpointID)
-		// Re-check paid authorization immediately before dispatch.
+		// Paid endpoint: atomically validate authorization and reserve the
+		// conservative estimate BEFORE dispatch. Reservation persistence
+		// failure aborts the dispatch (nothing is sent without an accounting
+		// record). Each attempt gets a unique reservation identity.
 		paid := strings.EqualFold(ep.Billing, apirouter.BillingPaid)
+		estTokens := req.EstimateTokens
+		if estTokens <= 0 {
+			estTokens = 1024
+		}
+		estIn := estTokens / 2
+		estOut := estTokens - estIn
+		if ep.MaxOutput > 0 && estOut > ep.MaxOutput {
+			estOut = ep.MaxOutput
+		}
+		estCost := endpointEstimate(ep, estTokens)
+		var reservation apirouter.Reservation
 		if paid {
-			auth, aerr := router.PaidAuth.GetAuthorization(projectID, t.ID, endpointID)
-			if aerr != nil {
+			r, rerr := router.PaidAuth.ReserveAttempt(projectID, t.ID, execID, endpointID, attempt, estIn, estOut, estCost)
+			if rerr != nil {
 				exclude = append(exclude, endpointID)
-				lastErr = fmt.Errorf("paid endpoint %s requires authorization: %w", endpointID, aerr)
+				lastErr = fmt.Errorf("paid endpoint %s: %w", endpointID, rerr)
 				continue
 			}
-			if auth.RemainingCost() <= 0 || auth.RemainingTokens() <= 0 {
-				exclude = append(exclude, endpointID)
-				lastErr = fmt.Errorf("paid endpoint %s authorization exhausted", endpointID)
-				continue
-			}
-			if req.EstimateTokens > 0 && req.EstimateTokens > auth.RemainingTokens() {
-				exclude = append(exclude, endpointID)
-				lastErr = fmt.Errorf("paid endpoint %s: estimated tokens %d exceed remaining authorized %d", endpointID, req.EstimateTokens, auth.RemainingTokens())
-				continue
-			}
-			estCost := endpointEstimate(ep, req.EstimateTokens)
-			if estCost > auth.RemainingCost() {
-				exclude = append(exclude, endpointID)
-				lastErr = fmt.Errorf("paid endpoint %s: estimated cost $%.4f exceeds remaining authorized $%.4f", endpointID, estCost, auth.RemainingCost())
-				continue
-			}
+			reservation = r
 		}
 		// Reserve project budget estimate atomically when project budget is set.
 		var reserved float64
@@ -105,6 +107,16 @@ func (e Engine) runModelTaskViaAPIRouter(ctx context.Context, t core.Task, proje
 			}
 			reserved = est
 			budgeted = true
+		}
+		if paid {
+			if derr := router.PaidAuth.MarkReservationDispatched(reservation.ID); derr != nil {
+				_ = router.PaidAuth.FinalizeReservation(reservation.ID, apirouter.FinalizeOutcome{
+					PreDispatchError: true, Note: "reservation dispatch marker failed: " + derr.Error(),
+				})
+				exclude = append(exclude, endpointID)
+				lastErr = fmt.Errorf("paid endpoint %s: reservation dispatch marker failed: %w", endpointID, derr)
+				continue
+			}
 		}
 		start := time.Now()
 		res, callErr := router.ChatEndpoint(ctx, endpointID, e.Router, messages, 0)
@@ -125,11 +137,17 @@ func (e Engine) runModelTaskViaAPIRouter(ctx context.Context, t core.Task, proje
 				_ = e.Store.ReconcileBudget(projectID, reserved, 0)
 			}
 			if paid {
-				// The provider may have charged for a failed/dispatched call while
-				// reporting no usage. Account the estimate separately so repeated
-				// attempts cannot bypass the authorized ceiling.
-				_ = router.PaidAuth.RecordEstimatedUsage(projectID, t.ID, endpointID,
-					endpointEstimate(ep, req.EstimateTokens), req.EstimateTokens)
+				preDispatch := false
+				if f := models.AsFailure(callErr); f != nil && f.Kind == models.KindCredentialMissing {
+					preDispatch = true
+				}
+				// Conservative accounting: an ambiguous or dispatched failure
+				// keeps its estimated reservation consumed; only an
+				// authoritative pre-dispatch failure releases it.
+				_ = router.PaidAuth.FinalizeReservation(reservation.ID, apirouter.FinalizeOutcome{
+					Success: false, PreDispatchError: preDispatch,
+					Note: "paid attempt failed: " + callErr.Error(),
+				})
 			}
 			lastErr = callErr
 			// Retain output/evidence only on success; switch endpoint for
@@ -169,12 +187,14 @@ func (e Engine) runModelTaskViaAPIRouter(ctx context.Context, t core.Task, proje
 			_ = e.Store.RecordProjectSpend(projectID, res.Cost)
 		}
 		if paid {
-			if res.UsageReported {
-				_ = router.PaidAuth.RecordAuthorizedUsage(projectID, t.ID, endpointID, res.Cost, res.PromptTokens+res.CompletionTokens)
-			} else {
-				_ = router.PaidAuth.RecordEstimatedUsage(projectID, t.ID, endpointID,
-					endpointEstimate(ep, req.EstimateTokens), req.EstimateTokens)
-			}
+			// Reconcile the reservation exactly once: reported usage releases
+			// the estimate and charges the measured values; unknown usage
+			// retains the conservative estimate as OUTCOME_UNKNOWN-style
+			// SUCCEEDED_USAGE_UNKNOWN (never fabricated as measured zero).
+			_ = router.PaidAuth.FinalizeReservation(reservation.ID, apirouter.FinalizeOutcome{
+				Success: true, UsageReported: res.UsageReported,
+				ReportedIn: res.PromptTokens, ReportedOut: res.CompletionTokens, ReportedCostUSD: res.Cost,
+			})
 		}
 		rel := t.OutputPath
 		if rel == "" {

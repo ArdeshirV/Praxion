@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -361,5 +362,148 @@ func TestDecisionAuditTrailPersistentBoundedAndRedacted(t *testing.T) {
 	// Empty project id rejected (no unattributable audit records).
 	if _, err := exp.RecordDecision("", "t", dec); err == nil {
 		t.Fatal("decision without project id must be rejected")
+	}
+}
+
+func TestReservationLifecycleAndIdempotency(t *testing.T) {
+	exp := &Experience{Path: filepath.Join(t.TempDir(), "exp.db")}
+	if _, err := exp.AuthorizePaid(PaidAuthorization{ProjectID: "p", TaskID: "t", EndpointID: "ep", MaxCostUSD: 1, MaxTokens: 1000}); err != nil {
+		t.Fatal(err)
+	}
+	// Reserve: persisted NOT_DISPATCHED, estimate consumed exactly once.
+	r, err := exp.ReserveAttempt("p", "t", "exec1", "ep", 0, 100, 100, 0.2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.State != ResNotDispatched || r.ReservedCostUSD != 0.2 || r.ReservedTokens != 200 {
+		t.Fatalf("reservation fields wrong: %+v", r)
+	}
+	list, err := exp.ListReservations("p", "t")
+	if err != nil || len(list) != 1 || list[0].ID != r.ID || list[0].State != ResNotDispatched {
+		t.Fatalf("reservation not persisted: %+v err=%v", list, err)
+	}
+	auth, _ := exp.GetAuthorization("p", "t", "ep")
+	if auth.EstimatedCostUSD < 0.199 || auth.EstimatedTokens != 200 || auth.UsedCostUSD != 0 {
+		t.Fatalf("estimate not consumed once: %+v", auth)
+	}
+	// Mark dispatched.
+	if err := exp.MarkReservationDispatched(r.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := exp.MarkReservationDispatched(r.ID); err == nil {
+		t.Fatal("double dispatch marker must fail")
+	}
+	// Finalize with reported usage: release estimate, add measured usage.
+	if err := exp.FinalizeReservation(r.ID, FinalizeOutcome{Success: true, UsageReported: true, ReportedIn: 90, ReportedOut: 110, ReportedCostUSD: 0.25}); err != nil {
+		t.Fatal(err)
+	}
+	auth, _ = exp.GetAuthorization("p", "t", "ep")
+	if auth.EstimatedCostUSD > 1e-9 || auth.EstimatedTokens != 0 || auth.UsedCostUSD < 0.249 || auth.UsedTokens != 200 {
+		t.Fatalf("reported reconciliation wrong: %+v", auth)
+	}
+	// Idempotent: a repeated finalize does not double-account.
+	if err := exp.FinalizeReservation(r.ID, FinalizeOutcome{Success: true, UsageReported: true, ReportedIn: 90, ReportedOut: 110, ReportedCostUSD: 0.25}); err != nil {
+		t.Fatal(err)
+	}
+	auth2, _ := exp.GetAuthorization("p", "t", "ep")
+	if auth2.UsedCostUSD != auth.UsedCostUSD || auth2.UsedTokens != auth.UsedTokens {
+		t.Fatalf("finalize was not idempotent: %+v vs %+v", auth, auth2)
+	}
+	list, _ = exp.ListReservations("p", "t")
+	if list[0].State != ResSucceededReported || !list[0].UsageReported || list[0].ReconciledAt == nil {
+		t.Fatalf("final reservation state wrong: %+v", list[0])
+	}
+}
+
+func TestReservationUnknownUsageAndPreDispatchRelease(t *testing.T) {
+	exp := &Experience{Path: filepath.Join(t.TempDir(), "exp.db")}
+	if _, err := exp.AuthorizePaid(PaidAuthorization{ProjectID: "p", TaskID: "t", EndpointID: "ep", MaxCostUSD: 1, MaxTokens: 1000}); err != nil {
+		t.Fatal(err)
+	}
+	// Unknown usage after dispatch: estimate remains consumed (not released).
+	r1, err := exp.ReserveAttempt("p", "t", "exec1", "ep", 0, 100, 100, 0.4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = exp.MarkReservationDispatched(r1.ID)
+	if err := exp.FinalizeReservation(r1.ID, FinalizeOutcome{Success: true, UsageReported: false}); err != nil {
+		t.Fatal(err)
+	}
+	auth, _ := exp.GetAuthorization("p", "t", "ep")
+	if auth.EstimatedCostUSD < 0.399 || auth.EstimatedTokens != 200 || auth.UsedTokens != 0 {
+		t.Fatalf("unknown usage must retain conservative estimate: %+v", auth)
+	}
+	list, _ := exp.ListReservations("p", "t")
+	if list[0].State != ResSucceededUnknown || list[0].UsageReported {
+		t.Fatalf("state=%+v", list[0])
+	}
+	// Pre-dispatch failure: estimate fully released.
+	r2, err := exp.ReserveAttempt("p", "t", "exec2", "ep", 1, 100, 100, 0.4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := exp.FinalizeReservation(r2.ID, FinalizeOutcome{PreDispatchError: true}); err != nil {
+		t.Fatal(err)
+	}
+	auth2, _ := exp.GetAuthorization("p", "t", "ep")
+	if auth2.EstimatedCostUSD < 0.399 || auth2.EstimatedTokens != 200 {
+		t.Fatalf("pre-dispatch release wrong: %+v", auth2)
+	}
+	list, _ = exp.ListReservations("p", "t")
+	if list[1].State != ResReconciled {
+		t.Fatalf("pre-dispatch state=%s", list[1].State)
+	}
+}
+
+func TestConcurrentReservationsCannotExceedAuthorization(t *testing.T) {
+	exp := &Experience{Path: filepath.Join(t.TempDir(), "exp.db")}
+	if _, err := exp.AuthorizePaid(PaidAuthorization{ProjectID: "p", TaskID: "t", EndpointID: "ep", MaxCostUSD: 0.5, MaxTokens: 1000}); err != nil {
+		t.Fatal(err)
+	}
+	var ok int32
+	var wg sync.WaitGroup
+	for i := 0; i < 10; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			if _, err := exp.ReserveAttempt("p", "t", "exec"+string(rune('a'+i)), "ep", i, 100, 100, 0.3); err == nil {
+				atomic.AddInt32(&ok, 1)
+			}
+		}(i)
+	}
+	wg.Wait()
+	if ok != 1 {
+		t.Fatalf("only one reservation fits the authorized ceiling: got %d", ok)
+	}
+	auth, _ := exp.GetAuthorization("p", "t", "ep")
+	if auth.EstimatedCostUSD > 0.5+1e-9 || auth.EstimatedTokens > 1000 {
+		t.Fatalf("authorization exceeded by concurrent reservations: %+v", auth)
+	}
+}
+
+func TestInterruptedReservationReconcilesConservative(t *testing.T) {
+	exp := &Experience{Path: filepath.Join(t.TempDir(), "exp.db")}
+	if _, err := exp.AuthorizePaid(PaidAuthorization{ProjectID: "p", TaskID: "t", EndpointID: "ep", MaxCostUSD: 1, MaxTokens: 1000}); err != nil {
+		t.Fatal(err)
+	}
+	r, err := exp.ReserveAttempt("p", "t", "dead-exec", "ep", 0, 100, 100, 0.3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids, err := exp.ReconcileInterruptedReservations("p", map[string]bool{"dead-exec": true})
+	if err != nil || len(ids) != 1 || ids[0] != r.ID {
+		t.Fatalf("interrupted reservation not reconciled: %v err=%v", ids, err)
+	}
+	list, _ := exp.ListReservations("p", "t")
+	if list[0].State != ResOutcomeUnknown {
+		t.Fatalf("state=%s", list[0].State)
+	}
+	// Estimate stays consumed conservatively; further reservation denied.
+	auth, _ := exp.GetAuthorization("p", "t", "ep")
+	if auth.EstimatedCostUSD < 0.299 {
+		t.Fatalf("interrupted reservation estimate released prematurely: %+v", auth)
+	}
+	if _, err := exp.ReserveAttempt("p", "t", "retry-exec", "ep", 1, 100, 100, 0.8); err == nil {
+		t.Fatal("remaining ceiling must still be reduced")
 	}
 }

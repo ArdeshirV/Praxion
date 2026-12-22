@@ -1,5 +1,38 @@
 # 📜 Changelog
 
+## 0.22.39 — 2026-12-22
+
+### Added — durable paid-attempt reservations and reconciliation
+- New `reservations` table (additive schema) in the project experience store
+  records every paid dispatch attempt: project/task/execution/authorization/
+  endpoint/attempt identity, estimated input/output/total tokens and cost,
+  reserved amount, reported tokens/cost, timestamps, reconciliation state and
+  note.
+- Reservation lifecycle states: `NOT_DISPATCHED`, `DISPATCHED`,
+  `OUTCOME_UNKNOWN`, `SUCCEEDED_USAGE_REPORTED`, `SUCCEEDED_USAGE_UNKNOWN`,
+  `FAILED_USAGE_REPORTED`, `FAILED_USAGE_UNKNOWN`, `RECONCILED`.
+- `ReserveAttempt` atomically validates authorization ceilings against
+  used + estimated, inserts the reservation and consumes the estimate in one
+  transaction; failure aborts dispatch. `MarkReservationDispatched` records
+  successful dispatch exactly once. `FinalizeReservation` reconciles exactly
+  once and is idempotent: reported usage releases the estimate and adds
+  measured usage; unknown usage retains the conservative estimate; an
+  authoritative pre-dispatch failure releases it.
+- Engine paid path uses reservations: dispatch happens only after reservation
+  and dispatch marker persistence; failures keep conservative accounting
+  unless proven pre-dispatch; failover requires its own authorization.
+- Crash recovery (`praxion recover`) marks outstanding reservations of dead
+  executions `OUTCOME_UNKNOWN` and keeps their estimates consumed; a missing
+  executor never releases financial obligations.
+- `praxion api reservations [--task T]` and `GET /api/reservations` expose the
+  lifecycle; `GET /api/authorize` accounting remains consistent.
+- Routing decision audit persistence failure now aborts the attempt instead of
+  allowing an unrecorded dispatch.
+- Tests: lifecycle/idempotency, unknown usage, pre-dispatch release, concurrent
+  reservations bounded by authorization, interrupted reservation reconciliation,
+  paid failover requiring authorization.
+
+
 ## 0.22.38 — 2026-12-22
 
 ### Fixed — router audit and paid-accounting maturity

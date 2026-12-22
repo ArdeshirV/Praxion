@@ -66,3 +66,24 @@ Unauthorized paid endpoints are never selected as fallback.
 - ✅ Free/paid authorization and cost/token ceilings; degradation detection — E2 tests
 - 🟡 Live provider smoke validation (OpenRouter): FREE endpoint completed with real reported tokens/latency; paid 402 classified QUOTA non-retryable; 429 classified RATE_LIMITED with backoff — E1/E2
 - ⏳ Real provider-side cache hits — not observed (verified endpoint reported `cached_tokens=0`)
+
+
+## 💳 Paid reservation lifecycle
+
+| State | Meaning |
+| :--- | :--- |
+| `NOT_DISPATCHED` | Reservation persisted, request not yet marked sent |
+| `DISPATCHED` | Request sent; outcome pending |
+| `SUCCEEDED_USAGE_REPORTED` / `FAILED_USAGE_REPORTED` | Provider reported usage; estimate released, measured usage charged |
+| `SUCCEEDED_USAGE_UNKNOWN` / `FAILED_USAGE_UNKNOWN` | Provider usage absent; conservative estimate retained |
+| `OUTCOME_UNKNOWN` | Executor died with outstanding reservation; estimate retained |
+| `RECONCILED` | Pre-dispatch failure proven; estimate fully released |
+
+- Authorization ceilings are enforced against `used + estimated`; `ReserveAttempt`
+  inserts the reservation and consumes the estimate atomically before dispatch.
+- `FinalizeReservation` is idempotent: terminal reservations are never
+  re-accounted, so retries, failovers and recovery cannot double-charge or
+  bypass limits.
+- `praxion recover` reconciles dead-execution reservations to `OUTCOME_UNKNOWN`
+  without releasing obligations. Audit: `praxion api reservations [--task T]`,
+  `GET /api/reservations`.
