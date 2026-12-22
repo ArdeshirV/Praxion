@@ -293,7 +293,7 @@ Usage:
   praxion config validate
   praxion skill list|inspect
   praxion model list|inspect|route
-  praxion api config inspect|validate | endpoints | experience | route | authorize paid | decisions | reservations
+  praxion api config inspect|validate | endpoints | experience | route | authorize paid | authorizations | decisions | reservations
   praxion mcp serve
   praxion harness list|inspect|test
   praxion circular context|reconstruct|validate|update

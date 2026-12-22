@@ -1,7 +1,7 @@
 # Praxion
 
 [![Go](https://img.shields.io/badge/Go-1.26%2B-00ADD8?logo=go&logoColor=white)](https://go.dev)
-[![Version](https://img.shields.io/badge/version-0.22.47-4c1)](VERSION)
+[![Version](https://img.shields.io/badge/version-0.22.48-4c1)](VERSION)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20✓%20|%20Windows%20⏳%20|%20macOS%20⏳-8A2BE2)](#build)
 
@@ -59,6 +59,7 @@ praxion api route [--task T] [--category C] [--capability X] [--max-cost USD]
 praxion api authorize paid --project P --task T --endpoint E --max-cost USD --max-tokens N
 praxion api decisions [--task T] [--limit N]
 praxion api reservations [--task T]
+praxion api authorizations [--task T]
 ```
 
 Routing reads both project experience (`.praxion/experience/experience.db`)
@@ -67,8 +68,7 @@ without double counting. Missing metrics stay distinct from measured zero.
 Endpoint selection prefers verified task-specific performance, is confidence-
 aware for small samples, and returns an explainable decision with per-endpoint
 rejection reasons. API endpoints mirror this at `/api/config`, `/api/endpoints`,
-`/api/experience`, `/api/route`, `/api/authorize`, and `/api/decisions` (persisted, bounded decision audit
-trail). Paid dispatches use durable per-attempt reservations (`NOT_DISPATCHED` →
+`/api/experience`, `/api/route`, `/api/authorize`, and `/api/decisions`, and `/api/authorizations`. Paid dispatches use durable per-attempt reservations (`NOT_DISPATCHED` →
 `DISPATCHED` → reported/unknown outcome → reconciled): the conservative
 estimate is reserved atomically before dispatch and reconciled exactly once;
 unknown usage retains the estimate; crash recovery keeps outstanding
@@ -82,7 +82,7 @@ balance returned HTTP 402 classified QUOTA without retry; a rate-limited free
 endpoint returned 429 classified RATE_LIMITED with scheduled retry. Real
 provider-side cache hits remain NOT_TESTED (reported `cached_tokens=0`).
 
-## ✅ Status (v0.22.47) — what is actually implemented and verified
+## ✅ Status (v0.22.48) — what is actually implemented and verified
 
 ### ✅ Implemented and verified
 

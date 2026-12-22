@@ -592,3 +592,20 @@ func TestAuthorizationChangeIsAuditedAndOverrunSurfaced(t *testing.T) {
 		t.Fatal("reservation must be refused while authorization is overrun")
 	}
 }
+
+func TestListAuthorizationsDeterministic(t *testing.T) {
+	exp := &Experience{Path: filepath.Join(t.TempDir(), "exp.db")}
+	if _, err := exp.AuthorizePaid(PaidAuthorization{ProjectID: "p", TaskID: "t1", EndpointID: "b", MaxCostUSD: 1, MaxTokens: 100}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := exp.AuthorizePaid(PaidAuthorization{ProjectID: "p", TaskID: "t1", EndpointID: "a", MaxCostUSD: 1, MaxTokens: 100}); err != nil {
+		t.Fatal(err)
+	}
+	auths, err := exp.ListAuthorizations("p", "t1")
+	if err != nil || len(auths) != 2 || auths[0].EndpointID != "a" || auths[1].EndpointID != "b" {
+		t.Fatalf("authorizations not deterministic: %+v err=%v", auths, err)
+	}
+	if none, err := exp.ListAuthorizations("p", "missing"); err != nil || len(none) != 0 {
+		t.Fatalf("unexpected: %+v err=%v", none, err)
+	}
+}

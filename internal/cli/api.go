@@ -36,6 +36,8 @@ func (a *App) cmdAPI(args []string) int {
 		return a.apiDecisions(rest)
 	case "reservations":
 		return a.apiReservations(rest)
+	case "authorizations":
+		return a.apiAuthorizations(rest)
 	default:
 		exitErr(fmt.Errorf("unknown api subcommand %q", sub))
 		return 2
@@ -348,6 +350,36 @@ func (a *App) apiAuthorize(args []string) int {
 		exitErr(err)
 	}
 	printJSON(auth)
+	return 0
+}
+
+func (a *App) apiAuthorizations(args []string) int {
+	fs := flag.NewFlagSet("api authorizations", flag.ContinueOnError)
+	taskID := fs.String("task", "", "filter by task id")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	projectID := firstProjectIDFromStore(a)
+	if *taskID != "" {
+		st, _, lerr := a.store.Load()
+		if lerr != nil {
+			exitErr(lerr)
+		}
+		t, ok := st.Tasks[*taskID]
+		if !ok {
+			exitErr(fmt.Errorf("task %s not found", *taskID))
+		}
+		projectID = t.ProjectID
+	}
+	exp := apirouter.Experience{Path: apirouter.ProjectExperiencePath(a.root)}
+	auths, err := exp.ListAuthorizations(projectID, *taskID)
+	if err != nil {
+		exitErr(err)
+	}
+	if auths == nil {
+		auths = []apirouter.PaidAuthorization{}
+	}
+	printJSON(auths)
 	return 0
 }
 

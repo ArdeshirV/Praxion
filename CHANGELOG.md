@@ -1,5 +1,14 @@
 # 📜 Changelog
 
+## 0.22.48 — 2026-12-22
+
+### Added — paid authorization inspection interface
+- `praxion api authorizations [--task T]` and `GET /api/authorizations` list
+  paid authorizations with used, estimated, unknown-usage-call counts and
+  remaining ceilings, ordered deterministically by endpoint id.
+- Test `TestListAuthorizationsDeterministic`.
+
+
 ## 0.22.47 — 2026-12-22
 
 ### Improved — capability reporting and live verification

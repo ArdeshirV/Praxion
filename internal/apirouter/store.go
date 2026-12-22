@@ -550,6 +550,45 @@ func (a PaidAuthorization) RemainingTokens() int {
 	return v
 }
 
+// ListAuthorizations returns paid authorizations for a project (and optional
+// task), ordered deterministically by endpoint id.
+func (e Experience) ListAuthorizations(projectID, taskID string) ([]PaidAuthorization, error) {
+	db, err := e.open()
+	if err != nil {
+		return nil, err
+	}
+	defer db.Close()
+	q := `SELECT id,project_id,task_id,endpoint_id,max_cost_usd,max_tokens,used_cost_usd,used_tokens,estimated_cost_usd,estimated_tokens,unknown_usage_calls,created_at
+		FROM authorizations WHERE 1=1`
+	var args []any
+	if projectID != "" {
+		q += " AND project_id=?"
+		args = append(args, projectID)
+	}
+	if taskID != "" {
+		q += " AND task_id=?"
+		args = append(args, taskID)
+	}
+	q += " ORDER BY endpoint_id, id"
+	rows, err := db.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []PaidAuthorization
+	for rows.Next() {
+		var a PaidAuthorization
+		var at string
+		if err := rows.Scan(&a.ID, &a.ProjectID, &a.TaskID, &a.EndpointID, &a.MaxCostUSD, &a.MaxTokens,
+			&a.UsedCostUSD, &a.UsedTokens, &a.EstimatedCostUSD, &a.EstimatedTokens, &a.UnknownUsageCalls, &at); err != nil {
+			return nil, err
+		}
+		a.CreatedAt, _ = time.Parse(time.RFC3339Nano, at)
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
 // RecordAuthorizedUsage adds actual usage against an authorization. Exceeding
 // the authorized limits is reported (never hidden), but the executed call is
 // still accounted for.

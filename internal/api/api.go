@@ -217,6 +217,7 @@ func New(store core.Store, cfg engine.Config, root string) *Server {
 	m.HandleFunc("POST /api/authorize", s.apiAuthorize)
 	m.HandleFunc("GET /api/decisions", s.apiDecisions)
 	m.HandleFunc("GET /api/reservations", s.apiReservations)
+	m.HandleFunc("GET /api/authorizations", s.apiAuthorizations)
 
 	s.mux = m
 	return s
@@ -2488,4 +2489,25 @@ func (s *Server) apiReservations(w http.ResponseWriter, r *http.Request) {
 		res = []apirouter.Reservation{}
 	}
 	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) apiAuthorizations(w http.ResponseWriter, r *http.Request) {
+	if s.APIRouter == nil {
+		writeErr(w, http.StatusBadRequest, errors.New("api router not configured"))
+		return
+	}
+	exp := s.APIRouter.PaidAuth
+	if exp == nil || exp.Path == "" {
+		writeJSON(w, http.StatusOK, []apirouter.PaidAuthorization{})
+		return
+	}
+	auths, err := exp.ListAuthorizations(r.URL.Query().Get("project_id"), r.URL.Query().Get("task_id"))
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	if auths == nil {
+		auths = []apirouter.PaidAuthorization{}
+	}
+	writeJSON(w, http.StatusOK, auths)
 }
