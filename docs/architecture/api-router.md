@@ -47,6 +47,7 @@ Unauthorized paid endpoints are never selected as fallback.
 1. Deterministic filter: excluded → capabilities → context window → category → cost ceiling → paid authorization.
 2. Gather stats scoped to configured model revision (`unknown` if not reported), preferring task-category observations.
 3. Score: confidence-weighted success rate; recent-window blend; degradation penalty; quality bonus; cost penalty; bounded exploration for unmeasured endpoints.
+   Decisions are persisted with their full candidate/reason payload and exposed via `praxion api decisions` / `GET /api/decisions`.
 4. Sort by score, then expected cost, then endpoint ID.
 5. Return an explainable `Decision` with per-candidate rejection reasons.
 
@@ -55,7 +56,7 @@ Unauthorized paid endpoints are never selected as fallback.
 | Interface | Surface |
 | :--- | :--- |
 | CLI | `praxion api config inspect\|validate`, `api endpoints`, `api experience`, `api route`, `api authorize paid`, `api decisions` |
-| REST | `GET /api/config`, `GET /api/endpoints`, `GET /api/experience`, `POST /api/route`, `POST /api/authorize` |
+| REST | `GET /api/config`, `GET /api/endpoints`, `GET /api/experience`, `POST /api/route`, `POST /api/authorize`, `GET /api/decisions` |
 | Engine | `runModelTaskViaAPIRouter`: select → authorize/budget → dispatch → record both scopes → optional failover |
 
 ## 🧪 Acceptance

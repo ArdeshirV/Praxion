@@ -1,5 +1,17 @@
 # 📜 Changelog
 
+## 0.22.36 — 2026-12-22
+
+### Added — router observability and usage honesty
+- Routing decisions are persisted (`decisions` table in the project
+  experience store) with full candidate/reason payload; CLI `praxion api
+  decisions [--task T]` and REST `GET /api/decisions` expose the audit trail
+  instead of raw observations.
+- Provider usage presence is tracked explicitly (`UsageReported`); an absent
+  usage block leaves cost/tokens unreported (`cost_reported=false`) rather
+  than recording a measured zero cost, while paid authorization usage remains
+  account-consistent.
+
 ## 0.22.35 — 2026-12-22
 
 ### Added — router data quality

@@ -352,16 +352,32 @@ func (a *App) apiAuthorize(args []string) int {
 func (a *App) apiDecisions(args []string) int {
 	fs := flag.NewFlagSet("api decisions", flag.ContinueOnError)
 	jsonOut := fs.Bool("json", false, "JSON output")
+	taskID := fs.String("task", "", "filter by task id")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
 	_ = jsonOut
+	projectID := firstProjectIDFromStore(a)
+	if *taskID != "" {
+		st, _, lerr := a.store.Load()
+		if lerr != nil {
+			exitErr(lerr)
+		}
+		t, ok := st.Tasks[*taskID]
+		if !ok {
+			exitErr(fmt.Errorf("task %s not found", *taskID))
+		}
+		projectID = t.ProjectID
+	}
 	projExp := apirouter.Experience{Path: apirouter.ProjectExperiencePath(a.root)}
-	obs, err := projExp.List("project", "", "", "")
+	decs, err := projExp.ListDecisions(projectID, *taskID)
 	if err != nil {
 		exitErr(err)
 	}
-	printJSON(obs)
+	if decs == nil {
+		decs = []apirouter.RoutingDecision{}
+	}
+	printJSON(decs)
 	return 0
 }
 

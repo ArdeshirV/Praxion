@@ -65,6 +65,7 @@ Baseline evidence: `go build ./...` PASS, `go vet ./...` PASS,
 | SELF-1A | Self-management lifecycle exercised end-to-end (inspect → problem → requirement/task → Harness execution → VERIFIED evidence → crash interrupt/recover without repeat → circular update/validate) | P1 | VERIFIED | real CLI runs on registered `praxion`/`self2` projects; `doctor`, `circular validate` PASS (E1/E2) |
 | API-ROUTER-1 | API-centric intelligent router: independent endpoint identity, dual-scope config (project replaces system; invalid local hard error), dual-scope experience stores with isolation/no double counting, FREE/PAID authorization with limits, confidence-aware verified-performance selection, explainable decisions, bounded failover, CLI/REST observability | P1 | VERIFIED | `internal/apirouter` + engine tests (E2); live provider/runtime NOT_TESTED |
 | API-ROUTER-2 | Router data quality: recent-window degradation detection and scoring blend, paid token limit enforced at selection/dispatch, estimated vs actual cost in evidence | P1 | VERIFIED | `TestPaidTokenLimitEnforced`, `TestRecentDegradationDetectedAndPenalized`; full suite PASS |
+| API-ROUTER-3 | Router observability: persisted decision audit trail (CLI/REST), explicit provider usage presence (missing usage never measured zero) | P2 | VERIFIED | `TestAPIRouterRecordsDecisionAndMissingUsageNotMeasured`; full suite PASS |
 | DOC-1 | Docs synchronized with implementation (EN + FA README, CHANGELOG, governance, runbook) | P2 | VERIFIED | updated after review (R-14) |
 | PLAT-1 | Linux runtime acceptance | P1 | VERIFIED | full Go test suite on linux/amd64 |
 | PLAT-2 | Windows/macOS runtime acceptance | P3 | NOT_TESTED | cross-compile only (`make dist`) — environment unavailable |
@@ -99,7 +100,7 @@ Status legend: NOT_STARTED / IN_PROGRESS / IMPLEMENTED / VERIFIED.
 
 ## 🏁 Final state
 
-- Version: 0.22.35
+- Version: 0.22.36
 - Git: milestone commits on main `1f94ed3`, `9740fa9`; no push performed
 - Build: `go build ./...` PASS; `go vet ./...` PASS
 - Tests: `go test ./... -count=1` PASS; `-race` PASS

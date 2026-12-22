@@ -147,7 +147,9 @@ func (e Engine) runModelTaskViaAPIRouter(ctx context.Context, t core.Task, proje
 		obs.ModelVersion = observedVersion
 		obs.LatencyMS, obs.LatencyReported = res.LatencyMillis, true
 		obs.PromptTokens, obs.CompletionTokens = res.PromptTokens, res.CompletionTokens
-		obs.CostUSD, obs.CostReported = res.Cost, true
+		// Usage/cost are recorded as measured only when the provider reported
+		// them; an absent usage block is never treated as a measured zero.
+		obs.CostUSD, obs.CostReported = res.Cost, res.UsageReported
 		obs.EvidenceID = execID
 		_ = router.RecordExecution(projectID, obs)
 		if budgeted {
@@ -158,6 +160,7 @@ func (e Engine) runModelTaskViaAPIRouter(ctx context.Context, t core.Task, proje
 		if paid {
 			_ = router.PaidAuth.RecordAuthorizedUsage(projectID, t.ID, endpointID, res.Cost, res.PromptTokens+res.CompletionTokens)
 		}
+		_ = router.RecordDecision(projectID, t.ID, dec)
 		rel := t.OutputPath
 		if rel == "" {
 			rel = "output.md"

@@ -1,7 +1,7 @@
 # Praxion — چارچوب مهندسی خودکار پروژه
 
 [![Go](https://img.shields.io/badge/Go-1.26%2B-00ADD8?logo=go&logoColor=white)](https://go.dev)
-[![Version](https://img.shields.io/badge/version-0.22.35-4c1)](VERSION)
+[![Version](https://img.shields.io/badge/version-0.22.36-4c1)](VERSION)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 
 > **Praxion** — چارچوب قطعی و شواهدمحور مهندسی پروژه: پروژه ← نیازمندی ← وظیفه ← اجرا ← شواهد ← بازیابی ← تحویل.

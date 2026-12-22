@@ -1,7 +1,7 @@
 # Praxion
 
 [![Go](https://img.shields.io/badge/Go-1.26%2B-00ADD8?logo=go&logoColor=white)](https://go.dev)
-[![Version](https://img.shields.io/badge/version-0.22.35-4c1)](VERSION)
+[![Version](https://img.shields.io/badge/version-0.22.36-4c1)](VERSION)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20✓%20|%20Windows%20⏳%20|%20macOS%20⏳-8A2BE2)](#build)
 
@@ -66,7 +66,7 @@ without double counting. Missing metrics stay distinct from measured zero.
 Endpoint selection prefers verified task-specific performance, is confidence-
 aware for small samples, and returns an explainable decision with per-endpoint
 rejection reasons. API endpoints mirror this at `/api/config`, `/api/endpoints`,
-`/api/experience`, `/api/route`, and `/api/authorize`.
+`/api/experience`, `/api/route`, `/api/authorize`, and `/api/decisions` (persisted decision audit trail).
 
 Task creation accepts `--category`, `--capability`, `--max-cost`, and
 `--expected-tokens` (API: `category`, `capabilities`, `max_cost_usd`,

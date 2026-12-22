@@ -215,6 +215,7 @@ func New(store core.Store, cfg engine.Config, root string) *Server {
 	m.HandleFunc("GET /api/experience", s.apiExperience)
 	m.HandleFunc("POST /api/route", s.apiRoute)
 	m.HandleFunc("POST /api/authorize", s.apiAuthorize)
+	m.HandleFunc("GET /api/decisions", s.apiDecisions)
 
 	s.mux = m
 	return s
@@ -2425,4 +2426,28 @@ func (s *Server) apiAuthorize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, auth)
+}
+
+func (s *Server) apiDecisions(w http.ResponseWriter, r *http.Request) {
+	if s.APIRouter == nil {
+		writeErr(w, http.StatusBadRequest, errors.New("api router not configured"))
+		return
+	}
+	exp := s.APIRouter.ProjectExp
+	if exp == nil || exp.Path == "" {
+		exp = s.APIRouter.PaidAuth
+	}
+	if exp == nil || exp.Path == "" {
+		writeJSON(w, http.StatusOK, []apirouter.RoutingDecision{})
+		return
+	}
+	decs, err := exp.ListDecisions(r.URL.Query().Get("project_id"), r.URL.Query().Get("task_id"))
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	if decs == nil {
+		decs = []apirouter.RoutingDecision{}
+	}
+	writeJSON(w, http.StatusOK, decs)
 }

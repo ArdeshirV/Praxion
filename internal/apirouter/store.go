@@ -47,6 +47,16 @@ CREATE TABLE IF NOT EXISTS observations (
 );
 CREATE INDEX IF NOT EXISTS idx_obs_endpoint ON observations(endpoint_id, category);
 CREATE INDEX IF NOT EXISTS idx_obs_scope_project ON observations(scope, project_id);
+CREATE TABLE IF NOT EXISTS decisions (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    task_id TEXT NOT NULL DEFAULT '',
+    scope TEXT NOT NULL DEFAULT '',
+    selected TEXT NOT NULL DEFAULT '',
+    routed INTEGER NOT NULL DEFAULT 0,
+    payload TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS authorizations (
     id TEXT PRIMARY KEY,
     project_id TEXT NOT NULL,
@@ -494,4 +504,71 @@ func (e Experience) Dump() ([]byte, error) {
 		return nil, err
 	}
 	return json.MarshalIndent(map[string]any{"path": e.Path, "observations": obs}, "", "  ")
+}
+
+// RoutingDecision is one persisted, explainable routing decision.
+type RoutingDecision struct {
+	ID        string    `json:"id"`
+	ProjectID string    `json:"project_id"`
+	TaskID    string    `json:"task_id,omitempty"`
+	Decision  Decision  `json:"decision"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+// RecordDecision persists a routing decision for auditability.
+func (e Experience) RecordDecision(projectID, taskID string, dec Decision) (string, error) {
+	b, err := json.Marshal(dec)
+	if err != nil {
+		return "", err
+	}
+	now := time.Now().UTC()
+	id := fmt.Sprintf("dec_%d", now.UnixNano())
+	db, err := e.open()
+	if err != nil {
+		return "", err
+	}
+	defer db.Close()
+	_, err = db.Exec(`INSERT OR REPLACE INTO decisions(id,project_id,task_id,scope,selected,routed,payload,created_at) VALUES (?,?,?,?,?,?,?,?)`,
+		id, projectID, taskID, dec.Scope, dec.Selected, boolToInt(dec.Routed), string(b), now.Format(time.RFC3339Nano))
+	return id, err
+}
+
+// ListDecisions returns decisions in chronological order, optionally filtered
+// by project and/or task.
+func (e Experience) ListDecisions(projectID, taskID string) ([]RoutingDecision, error) {
+	db, err := e.open()
+	if err != nil {
+		return nil, err
+	}
+	defer db.Close()
+	q := `SELECT id,project_id,task_id,payload,created_at FROM decisions WHERE 1=1`
+	var args []any
+	if projectID != "" {
+		q += " AND project_id=?"
+		args = append(args, projectID)
+	}
+	if taskID != "" {
+		q += " AND task_id=?"
+		args = append(args, taskID)
+	}
+	q += " ORDER BY created_at, id"
+	rows, err := db.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []RoutingDecision
+	for rows.Next() {
+		var d RoutingDecision
+		var payload, at string
+		if err := rows.Scan(&d.ID, &d.ProjectID, &d.TaskID, &payload, &at); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal([]byte(payload), &d.Decision); err != nil {
+			return nil, err
+		}
+		d.CreatedAt, _ = time.Parse(time.RFC3339Nano, at)
+		out = append(out, d)
+	}
+	return out, rows.Err()
 }

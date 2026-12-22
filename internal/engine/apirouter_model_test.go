@@ -237,3 +237,42 @@ func TestAPIRouterResultsAttachVerifiedOutcome(t *testing.T) {
 		t.Fatalf("system experience not updated with outcome: %+v", sysObs)
 	}
 }
+
+func TestAPIRouterRecordsDecisionAndMissingUsageNotMeasured(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Response without a usage block: usage/cost must remain unreported.
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"choices":[{"message":{"content":"no usage"}}]}`)
+	}))
+	defer srv.Close()
+	cfg := `{"schema_version":1,"endpoints":[{"id":"ep-free","provider":"prov","base_url":"SERVER0/v1","model":"m","billing":"FREE","capabilities":["code"],"context_window":32000}]}`
+	e, p, r := apiRouterEngine(t, cfg, []*httptest.Server{srv})
+	if err := e.Store.Update("TaskCreated", func(st *core.State) error {
+		st.Tasks["t"] = core.Task{ID: "t", ProjectID: p, State: "READY", Mode: "model", Model: "auto", Prompt: "do it",
+			Capabilities: []string{"code"}, Category: "code_generation", Workspace: t.TempDir(), MaxRetries: 1, TimeoutSeconds: 60, Risk: "R1"}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	reports, err := e.RunOnce(context.Background(), p, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reports) != 1 || reports[0].Outcome != "COMPLETED" {
+		t.Fatalf("reports=%+v", reports)
+	}
+	obs, _ := r.ProjectExp.List("project", "ep-free", "", p)
+	if len(obs) != 1 {
+		t.Fatalf("obs=%+v", obs)
+	}
+	if obs[0].CostReported || obs[0].CostUSD != 0 || obs[0].PromptTokens != 0 {
+		t.Fatalf("missing usage block must not be recorded as measured cost/usage: %+v", obs[0])
+	}
+	decs, err := r.ProjectExp.ListDecisions(p, "t")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(decs) != 1 || decs[0].Decision.Selected != "ep-free" || len(decs[0].Decision.Candidates) == 0 {
+		t.Fatalf("routing decision not auditable: %+v", decs)
+	}
+}

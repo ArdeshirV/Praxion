@@ -200,6 +200,7 @@ type ChatResult struct {
 	CacheHitRatio        float64 `json:"cache_hit_ratio,omitempty"`
 	CacheSavingsUSD      float64 `json:"cache_savings_usd,omitempty"`
 	ResponseModel        string  `json:"response_model,omitempty"`
+	UsageReported        bool    `json:"usage_reported,omitempty"`
 	StablePromptHash     string  `json:"stable_prompt_hash,omitempty"`
 	UsageMetricsReported bool    `json:"usage_metrics_reported,omitempty"`
 }
@@ -208,14 +209,20 @@ type ChatResult struct {
 // Anthropic-style cache fields. Missing fields stay zero: absent provider
 // metrics are never invented.
 type usage struct {
-	PromptTokens        int `json:"prompt_tokens"`
-	CompletionTokens    int `json:"completion_tokens"`
+	PromptTokens        *int `json:"prompt_tokens"`
+	CompletionTokens    *int `json:"completion_tokens"`
 	PromptTokensDetails struct {
 		// Pointer distinguishes an explicit zero (reported) from an absent field.
 		CachedTokens *int `json:"cached_tokens"`
 	} `json:"prompt_tokens_details"`
 	CacheCreationInputTokens *int `json:"cache_creation_input_tokens"`
 	CacheReadInputTokens     *int `json:"cache_read_input_tokens"`
+}
+
+func (u usage) promptTokens() int     { return intVal(u.PromptTokens) }
+func (u usage) completionTokens() int { return intVal(u.CompletionTokens) }
+func (u usage) usageReported() bool {
+	return u.PromptTokens != nil || u.CompletionTokens != nil
 }
 
 func intVal(p *int) int {
@@ -349,10 +356,11 @@ func (r *Router) chatOnce(ctx context.Context, profile Profile, provider Provide
 		Model:                modelName,
 		ResponseModel:        parsed.Model,
 		Content:              content,
-		PromptTokens:         parsed.Usage.PromptTokens,
-		CompletionTokens:     parsed.Usage.CompletionTokens,
+		PromptTokens:         parsed.Usage.promptTokens(),
+		CompletionTokens:     parsed.Usage.completionTokens(),
 		LatencyMillis:        time.Since(start).Milliseconds(),
 		UsageMetricsReported: parsed.Usage.metricsReported(),
+		UsageReported:        parsed.Usage.usageReported(),
 	}
 	applyUsageCost(&res, parsed.Usage, profile)
 	res.StablePromptHash = stableHashOf(messages)
@@ -961,10 +969,11 @@ func (r *Router) structuredOnce(ctx context.Context, req StructuredOutputRequest
 	res := ChatResult{
 		Model:                req.Model,
 		Content:              content,
-		PromptTokens:         parsed.Usage.PromptTokens,
-		CompletionTokens:     parsed.Usage.CompletionTokens,
+		PromptTokens:         parsed.Usage.promptTokens(),
+		CompletionTokens:     parsed.Usage.completionTokens(),
 		LatencyMillis:        time.Since(start).Milliseconds(),
 		UsageMetricsReported: parsed.Usage.metricsReported(),
+		UsageReported:        parsed.Usage.usageReported(),
 	}
 	applyUsageCost(&res, parsed.Usage, profile)
 	res.StablePromptHash = stableHashOf([]Message{{Role: "system", Content: req.SystemPrompt}})

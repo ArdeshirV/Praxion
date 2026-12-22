@@ -111,3 +111,17 @@ func (r *Router) RecordOutcome(executionID string, success, verified bool, quali
 		_ = r.SystemExp.UpdateTaskOutcome("system", executionID, "", success, verified, quality, method)
 	}
 }
+
+// RecordDecision stores a routing decision in the project experience database
+// for auditability. Failures are non-fatal to execution callers.
+func (r *Router) RecordDecision(projectID, taskID string, dec Decision) error {
+	exp := r.ProjectExp
+	if exp == nil || exp.Path == "" {
+		exp = r.PaidAuth
+	}
+	if exp == nil || exp.Path == "" {
+		return nil
+	}
+	_, err := exp.RecordDecision(projectID, taskID, dec)
+	return err
+}
