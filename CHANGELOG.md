@@ -1,5 +1,17 @@
 # 📜 Changelog
 
+## 0.22.43 — 2026-12-22
+
+### Added — authorization audit and overrun enforcement
+- Paid authorization creation/update is recorded in an append-only
+  `authorization_events` table (action, old/new cost and token ceilings), so a
+  client or operator cannot silently widen a ceiling without a trace.
+- `PaidAuthorization.Overrun()` surfaces reported usage exceeding the
+  authorized ceiling; once overrun, new reservations are refused until an
+  explicit re-authorization (new ceiling) is recorded.
+- Tests: authorization change audit trail and overrun refusal.
+
+
 ## 0.22.42 — 2026-12-22
 
 ### Fixed — concurrent reconciliation safety

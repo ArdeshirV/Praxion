@@ -59,6 +59,19 @@ CREATE TABLE IF NOT EXISTS decisions (
     payload TEXT NOT NULL,
     created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS authorization_events (
+    id TEXT PRIMARY KEY,
+    authorization_id TEXT NOT NULL,
+    project_id TEXT NOT NULL,
+    task_id TEXT NOT NULL,
+    endpoint_id TEXT NOT NULL,
+    action TEXT NOT NULL,
+    old_max_cost_usd REAL NOT NULL DEFAULT 0,
+    new_max_cost_usd REAL NOT NULL DEFAULT 0,
+    old_max_tokens INTEGER NOT NULL DEFAULT 0,
+    new_max_tokens INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS authorizations (
     id TEXT PRIMARY KEY,
     project_id TEXT NOT NULL,
@@ -447,11 +460,34 @@ func (e Experience) AuthorizePaid(a PaidAuthorization) (PaidAuthorization, error
 		return PaidAuthorization{}, err
 	}
 	defer db.Close()
-	_, err = db.Exec(`INSERT INTO authorizations(id,project_id,task_id,endpoint_id,max_cost_usd,max_tokens,used_cost_usd,used_tokens,created_at)
+	tx, err := db.Begin()
+	if err != nil {
+		return PaidAuthorization{}, err
+	}
+	defer tx.Rollback()
+	var oldCost, oldTokens int
+	var oldCostUSD float64
+	_ = tx.QueryRow(`SELECT max_cost_usd, max_tokens FROM authorizations WHERE project_id=? AND task_id=? AND endpoint_id=?`,
+		a.ProjectID, a.TaskID, a.EndpointID).Scan(&oldCostUSD, &oldTokens)
+	_ = oldCost
+	action := "created"
+	if oldTokens > 0 || oldCostUSD > 0 {
+		action = "updated"
+	}
+	if _, err = tx.Exec(`INSERT INTO authorizations(id,project_id,task_id,endpoint_id,max_cost_usd,max_tokens,used_cost_usd,used_tokens,created_at)
 		VALUES (?,?,?,?,?,?,0,0,?)
 		ON CONFLICT(project_id,task_id,endpoint_id) DO UPDATE SET max_cost_usd=excluded.max_cost_usd, max_tokens=excluded.max_tokens`,
-		a.ID, a.ProjectID, a.TaskID, a.EndpointID, a.MaxCostUSD, a.MaxTokens, a.CreatedAt.UTC().Format(time.RFC3339Nano))
-	if err != nil {
+		a.ID, a.ProjectID, a.TaskID, a.EndpointID, a.MaxCostUSD, a.MaxTokens, a.CreatedAt.UTC().Format(time.RFC3339Nano)); err != nil {
+		return PaidAuthorization{}, err
+	}
+	if _, err = tx.Exec(`INSERT INTO authorization_events
+		(id,authorization_id,project_id,task_id,endpoint_id,action,old_max_cost_usd,new_max_cost_usd,old_max_tokens,new_max_tokens,created_at)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+		newID("authev"), a.ProjectID+"_"+a.TaskID+"_"+a.EndpointID, a.ProjectID, a.TaskID, a.EndpointID, action,
+		oldCostUSD, a.MaxCostUSD, oldTokens, a.MaxTokens, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+		return PaidAuthorization{}, err
+	}
+	if err := tx.Commit(); err != nil {
 		return PaidAuthorization{}, err
 	}
 	return e.GetAuthorization(a.ProjectID, a.TaskID, a.EndpointID)
@@ -488,6 +524,12 @@ func (a PaidAuthorization) ConsumedCost() float64 {
 // ConsumedTokens returns reported plus estimated token consumption.
 func (a PaidAuthorization) ConsumedTokens() int {
 	return a.UsedTokens + a.EstimatedTokens
+}
+
+// Overrun reports whether reported/estimated consumption exceeded the
+// authorized limits. Overruns are surfaced, never hidden.
+func (a PaidAuthorization) Overrun() bool {
+	return a.ConsumedCost() > a.MaxCostUSD+1e-9 || a.ConsumedTokens() > a.MaxTokens
 }
 
 // RemainingCost is the cost still within the authorized ceiling.

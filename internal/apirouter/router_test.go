@@ -543,3 +543,52 @@ func TestConcurrentFinalizeAccountsExactlyOnce(t *testing.T) {
 		t.Fatalf("reservation state=%+v", res)
 	}
 }
+
+func TestAuthorizationChangeIsAuditedAndOverrunSurfaced(t *testing.T) {
+	exp := &Experience{Path: filepath.Join(t.TempDir(), "exp.db")}
+	a1, err := exp.AuthorizePaid(PaidAuthorization{ProjectID: "p", TaskID: "t", EndpointID: "ep", MaxCostUSD: 1, MaxTokens: 1000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a2, err := exp.AuthorizePaid(PaidAuthorization{ProjectID: "p", TaskID: "t", EndpointID: "ep", MaxCostUSD: 2, MaxTokens: 2000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a1.ID != a2.ID || a2.MaxCostUSD != 2 {
+		t.Fatalf("authorization update changed identity or limits: %+v %+v", a1, a2)
+	}
+	db, err := exp.open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	rows, err := db.Query(`SELECT action, old_max_cost_usd, new_max_cost_usd FROM authorization_events WHERE project_id='p' ORDER BY created_at, id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var actions []string
+	for rows.Next() {
+		var action string
+		var oldC, newC float64
+		if err := rows.Scan(&action, &oldC, &newC); err != nil {
+			t.Fatal(err)
+		}
+		actions = append(actions, action)
+	}
+	if len(actions) != 2 || actions[0] != "created" || actions[1] != "updated" {
+		t.Fatalf("authorization changes not audited: %v", actions)
+	}
+	// Overrun surfaced: reported usage above limit triggers Overrun and blocks
+	// further reservations.
+	if err := exp.RecordAuthorizedUsage("p", "t", "ep", 5, 5000); err != nil {
+		t.Fatal(err)
+	}
+	a, _ := exp.GetAuthorization("p", "t", "ep")
+	if !a.Overrun() {
+		t.Fatalf("overrun not surfaced: %+v", a)
+	}
+	if _, err := exp.ReserveAttempt("p", "t", "e", "ep", 0, 10, 10, 0.01); err == nil {
+		t.Fatal("reservation must be refused while authorization is overrun")
+	}
+}

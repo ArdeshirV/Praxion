@@ -87,3 +87,6 @@ Unauthorized paid endpoints are never selected as fallback.
 - `praxion recover` reconciles dead-execution reservations to `OUTCOME_UNKNOWN`
   without releasing obligations. Audit: `praxion api reservations [--task T]`,
   `GET /api/reservations`.
+- Authorization changes are appended to `authorization_events`; reported usage
+  above ceiling is surfaced by `Overrun()` and blocks new reservations until an
+  explicit re-authorization is recorded.
