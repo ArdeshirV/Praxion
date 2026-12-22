@@ -2,6 +2,12 @@
 
 ## 0.22.34 — 2026-12-22
 
+### Changed
+- Project license changed from MIT to Apache License 2.0 (`LICENSE` updated;
+  README EN/FA license sections updated).
+
+
+
 ### Added — API-centric intelligent router
 - New `internal/apirouter` package: independent endpoint identity (provider,
   endpoint, model, optional model version), dual-scope config resolution with

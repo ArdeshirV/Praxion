@@ -121,7 +121,7 @@ make dist    # ساخت متقاطع linux/windows (amd64, arm64)
 
 ## مجوز
 
-MIT — به `LICENSE` رجوع کنید.
+Apache License 2.0 — به `LICENSE` رجوع کنید.
 
 ## مسیریابی هوشمند endpoint-محور
 
