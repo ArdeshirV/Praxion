@@ -1,5 +1,25 @@
 # 📜 Changelog
 
+## 0.22.37 — 2026-12-22
+
+### Verified — real provider smoke validation
+- Ran the API router against live OpenRouter endpoints with credentials from
+  the environment (no secrets stored or printed):
+  - `nvidia/nemotron-3.5-lightning:free` (FREE): task COMPLETED (INFERRED,
+    E5), HTTP 200, prompt=43/completion=204 tokens, latency 3515 ms,
+    `cost_usd=0` reported, `cached_tokens=0` reported (no cache hit),
+    observation recorded in project AND system scopes, `model_version=unknown`
+    (provider did not report a revision different from the configured model).
+  - Paid endpoints `api.deepseek.com` (`deepseek-flash`) and OpenRouter
+    `deepseek/deepseek-v4.1-flash-1214` returned HTTP 402 insufficient
+    balance/credits; classified QUOTA (non-retryable), task preserved WAITING,
+    no blind retry, observation recorded with `http_ok=false`,
+    `cost_reported=false` (missing usage never measured zero).
+  - Free `z-ai/glm-5.3:free` returned HTTP 429; classified RATE_LIMITED with
+    scheduled backoff retry, observation recorded.
+- Real live cache hits remain NOT_TESTED (the verified free endpoint reported
+  `cached_tokens=0`); native Windows/macOS runtime remains NOT_TESTED.
+
 ## 0.22.36 — 2026-12-22
 
 ### Added — router observability and usage honesty

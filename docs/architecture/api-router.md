@@ -64,4 +64,5 @@ Unauthorized paid endpoints are never selected as fallback.
 - ✅ Config resolution, override, invalid-local error, schema validation — E2 tests
 - ✅ Independent endpoint profiles for same model; dual-scope isolation/merge — E2 tests
 - ✅ Free/paid authorization and cost/token ceilings; degradation detection — E2 tests
-- ⏳ Live provider validation and real provider-side cache hits — not tested without credentials
+- 🟡 Live provider smoke validation (OpenRouter): FREE endpoint completed with real reported tokens/latency; paid 402 classified QUOTA non-retryable; 429 classified RATE_LIMITED with backoff — E1/E2
+- ⏳ Real provider-side cache hits — not observed (verified endpoint reported `cached_tokens=0`)

@@ -1,7 +1,7 @@
 # Praxion
 
 [![Go](https://img.shields.io/badge/Go-1.26%2B-00ADD8?logo=go&logoColor=white)](https://go.dev)
-[![Version](https://img.shields.io/badge/version-0.22.36-4c1)](VERSION)
+[![Version](https://img.shields.io/badge/version-0.22.37-4c1)](VERSION)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20✓%20|%20Windows%20⏳%20|%20macOS%20⏳-8A2BE2)](#build)
 
@@ -70,10 +70,13 @@ rejection reasons. API endpoints mirror this at `/api/config`, `/api/endpoints`,
 
 Task creation accepts `--category`, `--capability`, `--max-cost`, and
 `--expected-tokens` (API: `category`, `capabilities`, `max_cost_usd`,
-`expected_tokens`) for endpoint routing. Live provider verification remains
-NOT_TESTED without credentials; tests use local mock HTTP endpoints.
+`expected_tokens`) for endpoint routing. Live provider smoke validation: a FREE OpenRouter endpoint completed a real
+model task with reported tokens/latency recorded; paid endpoints without
+balance returned HTTP 402 classified QUOTA without retry; a rate-limited free
+endpoint returned 429 classified RATE_LIMITED with scheduled retry. Real
+provider-side cache hits remain NOT_TESTED (reported `cached_tokens=0`).
 
-## ✅ Status (v0.22.35) — what is actually implemented and verified
+## ✅ Status (v0.22.37) — what is actually implemented and verified
 
 ### ✅ Implemented and verified
 

@@ -66,6 +66,7 @@ Baseline evidence: `go build ./...` PASS, `go vet ./...` PASS,
 | API-ROUTER-1 | API-centric intelligent router: independent endpoint identity, dual-scope config (project replaces system; invalid local hard error), dual-scope experience stores with isolation/no double counting, FREE/PAID authorization with limits, confidence-aware verified-performance selection, explainable decisions, bounded failover, CLI/REST observability | P1 | VERIFIED | `internal/apirouter` + engine tests (E2); live provider/runtime NOT_TESTED |
 | API-ROUTER-2 | Router data quality: recent-window degradation detection and scoring blend, paid token limit enforced at selection/dispatch, estimated vs actual cost in evidence | P1 | VERIFIED | `TestPaidTokenLimitEnforced`, `TestRecentDegradationDetectedAndPenalized`; full suite PASS |
 | API-ROUTER-3 | Router observability: persisted decision audit trail (CLI/REST), explicit provider usage presence (missing usage never measured zero) | P2 | VERIFIED | `TestAPIRouterRecordsDecisionAndMissingUsageNotMeasured`; full suite PASS |
+| REAL-PROVIDER-1 | Live provider smoke validation with environment credentials: FREE endpoint completion with token/latency/cost observation; 402 QUOTA non-retryable; 429 RATE_LIMITED with backoff; dual-scope observation recorded | P1 | VERIFIED (smoke) | live CLI runs on 2026-12-22 (E1); real cache hits NOT_TESTED |
 | DOC-1 | Docs synchronized with implementation (EN + FA README, CHANGELOG, governance, runbook) | P2 | VERIFIED | updated after review (R-14) |
 | PLAT-1 | Linux runtime acceptance | P1 | VERIFIED | full Go test suite on linux/amd64 |
 | PLAT-2 | Windows/macOS runtime acceptance | P3 | NOT_TESTED | cross-compile only (`make dist`) — environment unavailable |
@@ -100,11 +101,11 @@ Status legend: NOT_STARTED / IN_PROGRESS / IMPLEMENTED / VERIFIED.
 
 ## 🏁 Final state
 
-- Version: 0.22.36
+- Version: 0.22.37
 - Git: milestone commits on main `1f94ed3`, `9740fa9`; no push performed
 - Build: `go build ./...` PASS; `go vet ./...` PASS
 - Tests: `go test ./... -count=1` PASS; `-race` PASS
 - Cross-compile: windows/amd64, darwin/arm64 PASS
-- Remaining NOT_TESTED: native Windows/macOS runtime, live provider credentials
+- Remaining NOT_TESTED: native Windows/macOS runtime, real provider-side cache hits
 - DEFERRED: remote/multi-host workers (not claimed in capabilities)
 - Working tree: implementation and docs committed; `.circular/context.json` is runtime continuity (not committed)
