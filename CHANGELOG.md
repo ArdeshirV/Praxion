@@ -1,5 +1,19 @@
 # 📜 Changelog
 
+## 0.22.47 — 2026-12-22
+
+### Improved — capability reporting and live verification
+- `/capabilities` now advertises the implemented API-router operations
+  (`api-router`, `paid-authorizations`, `routing-decisions`,
+  `paid-reservations`) and explicitly lists `llm-routing-advisor` and
+  `advanced-statistics` as not implemented.
+- Real live provider re-validation (OpenRouter free endpoint, no credentials
+  printed): task `COMPLETED` INFERRED, decision audit persisted and visible
+  through `praxion api decisions`, observation recorded with HTTP 200,
+  reported tokens (42/117) and `cost_reported=true`. Reservations absent for a
+  FREE endpoint as designed.
+
+
 ## 0.22.46 — 2026-12-22
 
 ### Fixed — local API exposure guard

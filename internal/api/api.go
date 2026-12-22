@@ -327,8 +327,12 @@ func (s *Server) capabilities(w http.ResponseWriter, r *http.Request) {
 			"decompose-analysis", "integration", "acceptance", "model-tasks",
 			"journal-via-cli", "checkpoints", "workers", "discovery", "backlog",
 			"circular", "budgets", "mcp", "skill-provisioning", "problems", "cycle", "workspace-inspection",
+			"api-router", "paid-authorizations", "routing-decisions", "paid-reservations",
 		},
-		"not_implemented": []string{"auto-decomposition", "remote-harness", "multi-host-workers"},
+		"not_implemented": []string{
+			"auto-decomposition", "remote-harness", "multi-host-workers",
+			"llm-routing-advisor", "advanced-statistics",
+		},
 	})
 }
 
