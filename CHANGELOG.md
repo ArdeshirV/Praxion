@@ -1,5 +1,30 @@
 # 📜 Changelog
 
+## 0.22.38 — 2026-12-22
+
+### Fixed — router audit and paid-accounting maturity
+- Decision audit trail hardened: random collision-free IDs, append-only insert
+  (no `ON CONFLICT` overwrite), project-id required, bounded queries
+  (`--limit` CLI, `limit` REST; default 1000, max 5000), deterministic
+  chronological order, and identity fields (`provider`, `model`,
+  `model_version`) carried on candidates; payload verified free of
+  credentials/prompts.
+- Every routing decision — selected, rejected, or unroutable — is persisted
+  before dispatch for auditability.
+- Paid authorization accounting separates reported usage from estimated
+  reservations: successful calls with unknown provider usage and failed
+  dispatched paid calls record `estimated_cost_usd` /`estimated_tokens` /
+  `unknown_usage_calls`; remaining cost and token ceilings are computed from
+  `used + estimated` so retries/failovers cannot bypass authorization.
+- Additive SQLite migration for the new authorization columns preserves
+  existing project experience databases.
+- Evidence environment reports `cost_usd=unknown (provider did not report
+  usage)` instead of a fabricated zero when usage is absent.
+- Tests: concurrent decision writes without loss/overwrite, reopen
+  persistence, bounded deterministic queries, task filtering, sensitive-payload
+  check, paid-estimate ceiling enforcement.
+
+
 ## 0.22.37 — 2026-12-22
 
 ### Verified — real provider smoke validation

@@ -32,6 +32,9 @@ type Candidate struct {
 	EndpointID   string   `json:"endpoint_id"`
 	Eligible     bool     `json:"eligible"`
 	RejectReason string   `json:"reject_reason,omitempty"`
+	Provider     string   `json:"provider,omitempty"`
+	Model        string   `json:"model,omitempty"`
+	ModelVersion string   `json:"model_version,omitempty"`
 	Billing      string   `json:"billing"`
 	ExpectedCost float64  `json:"expected_cost_usd"`
 	Score        float64  `json:"score"`
@@ -140,7 +143,8 @@ func (r *Router) Select(projectID string, req TaskRequirement) (Decision, string
 
 	var eligible []Candidate
 	for _, e := range eps {
-		c := Candidate{EndpointID: e.ID, Billing: strings.ToUpper(e.Billing), ExpectedCost: expectedCost(e, req)}
+		c := Candidate{EndpointID: e.ID, Provider: e.Provider, Model: e.Model, ModelVersion: e.ModelVersion,
+			Billing: strings.ToUpper(e.Billing), ExpectedCost: expectedCost(e, req)}
 		if containsFold(req.Exclude, e.ID) {
 			c.RejectReason = "excluded after earlier failure"
 			dec.Candidates = append(dec.Candidates, c)
@@ -174,23 +178,23 @@ func (r *Router) Select(projectID string, req TaskRequirement) (Decision, string
 				dec.Candidates = append(dec.Candidates, c)
 				continue
 			}
-			if auth.UsedCostUSD >= auth.MaxCostUSD || auth.UsedTokens >= auth.MaxTokens {
+			if auth.RemainingCost() <= 0 || auth.RemainingTokens() <= 0 {
 				c.RejectReason = "paid endpoint authorization exhausted"
 				dec.Candidates = append(dec.Candidates, c)
 				continue
 			}
-			if c.ExpectedCost > auth.MaxCostUSD-auth.UsedCostUSD {
-				c.RejectReason = fmt.Sprintf("expected cost $%.4f exceeds remaining authorized $%.4f", c.ExpectedCost, auth.MaxCostUSD-auth.UsedCostUSD)
+			if c.ExpectedCost > auth.RemainingCost() {
+				c.RejectReason = fmt.Sprintf("expected cost $%.4f exceeds remaining authorized $%.4f", c.ExpectedCost, auth.RemainingCost())
 				dec.Candidates = append(dec.Candidates, c)
 				continue
 			}
-			if req.EstimateTokens > 0 && auth.UsedTokens+req.EstimateTokens > auth.MaxTokens {
-				c.RejectReason = fmt.Sprintf("estimated tokens %d exceed remaining authorized %d", req.EstimateTokens, auth.MaxTokens-auth.UsedTokens)
+			if req.EstimateTokens > 0 && req.EstimateTokens > auth.RemainingTokens() {
+				c.RejectReason = fmt.Sprintf("estimated tokens %d exceed remaining authorized %d", req.EstimateTokens, auth.RemainingTokens())
 				dec.Candidates = append(dec.Candidates, c)
 				continue
 			}
 			c.Reasons = append(c.Reasons, fmt.Sprintf("paid authorization valid (remaining cost $%.4f, remaining tokens %d)",
-				auth.MaxCostUSD-auth.UsedCostUSD, auth.MaxTokens-auth.UsedTokens))
+				auth.RemainingCost(), auth.RemainingTokens()))
 		}
 		// Stats: identity-scoped to the configured model revision when known,
 		// so observations from a silently changed model are not attributed to

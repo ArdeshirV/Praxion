@@ -33,7 +33,7 @@ from measured zero.
 | Billing | Authorization | Notes |
 | :--- | :--- | :--- |
 | `FREE` | None per task | Still subject to quotas, rate limits, resource limits |
-| `PAID` | Required per task + endpoint | Cost and token ceilings enforced at selection and pre-dispatch |
+| `PAID` | Required per task + endpoint | Cost and token ceilings enforced at selection and pre-dispatch. Reported usage and estimated reservations (unknown-usage or failed dispatched calls) are tracked separately; remaining ceilings count both |
 
 ```
 praxion api authorize paid --project P --task T --endpoint E --max-cost USD --max-tokens N
@@ -47,7 +47,7 @@ Unauthorized paid endpoints are never selected as fallback.
 1. Deterministic filter: excluded → capabilities → context window → category → cost ceiling → paid authorization.
 2. Gather stats scoped to configured model revision (`unknown` if not reported), preferring task-category observations.
 3. Score: confidence-weighted success rate; recent-window blend; degradation penalty; quality bonus; cost penalty; bounded exploration for unmeasured endpoints.
-   Decisions are persisted with their full candidate/reason payload and exposed via `praxion api decisions` / `GET /api/decisions`.
+   Decisions are persisted append-only with their full candidate/reason payload (IDs, scores, stats, identity; no prompts/credentials) and exposed via `praxion api decisions [--task T] [--limit N]` / `GET /api/decisions` (bounded, default 1000, max 5000).
 4. Sort by score, then expected cost, then endpoint ID.
 5. Return an explainable `Decision` with per-candidate rejection reasons.
 

@@ -2441,7 +2441,16 @@ func (s *Server) apiDecisions(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, []apirouter.RoutingDecision{})
 		return
 	}
-	decs, err := exp.ListDecisions(r.URL.Query().Get("project_id"), r.URL.Query().Get("task_id"))
+	limit := apirouter.DecisionsDefaultLimit
+	if v := r.URL.Query().Get("limit"); v != "" {
+		n, lerr := strconv.Atoi(v)
+		if lerr != nil || n < 1 {
+			writeErr(w, http.StatusBadRequest, fmt.Errorf("invalid limit %q", v))
+			return
+		}
+		limit = n
+	}
+	decs, err := exp.ListDecisionsLimited(r.URL.Query().Get("project_id"), r.URL.Query().Get("task_id"), limit)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
 		return

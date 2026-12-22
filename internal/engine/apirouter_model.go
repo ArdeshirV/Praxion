@@ -56,6 +56,10 @@ func (e Engine) runModelTaskViaAPIRouter(ctx context.Context, t core.Task, proje
 		if err != nil {
 			return core.Evidence{}, err
 		}
+		// Persist every routing decision (selected, rejected or unroutable) for
+		// auditability. Payload contains only candidate IDs, scores, stats and
+		// reasons — no prompts or credentials.
+		_ = router.RecordDecision(projectID, t.ID, dec)
 		if !dec.Routed {
 			if lastErr != nil {
 				return core.Evidence{}, lastErr
@@ -72,20 +76,20 @@ func (e Engine) runModelTaskViaAPIRouter(ctx context.Context, t core.Task, proje
 				lastErr = fmt.Errorf("paid endpoint %s requires authorization: %w", endpointID, aerr)
 				continue
 			}
-			if auth.UsedCostUSD >= auth.MaxCostUSD || auth.UsedTokens >= auth.MaxTokens {
+			if auth.RemainingCost() <= 0 || auth.RemainingTokens() <= 0 {
 				exclude = append(exclude, endpointID)
 				lastErr = fmt.Errorf("paid endpoint %s authorization exhausted", endpointID)
 				continue
 			}
-			if req.EstimateTokens > 0 && auth.UsedTokens+req.EstimateTokens > auth.MaxTokens {
+			if req.EstimateTokens > 0 && req.EstimateTokens > auth.RemainingTokens() {
 				exclude = append(exclude, endpointID)
-				lastErr = fmt.Errorf("paid endpoint %s: estimated tokens %d exceed remaining authorized %d", endpointID, req.EstimateTokens, auth.MaxTokens-auth.UsedTokens)
+				lastErr = fmt.Errorf("paid endpoint %s: estimated tokens %d exceed remaining authorized %d", endpointID, req.EstimateTokens, auth.RemainingTokens())
 				continue
 			}
 			estCost := endpointEstimate(ep, req.EstimateTokens)
-			if estCost > auth.MaxCostUSD-auth.UsedCostUSD {
+			if estCost > auth.RemainingCost() {
 				exclude = append(exclude, endpointID)
-				lastErr = fmt.Errorf("paid endpoint %s: estimated cost $%.4f exceeds remaining authorized $%.4f", endpointID, estCost, auth.MaxCostUSD-auth.UsedCostUSD)
+				lastErr = fmt.Errorf("paid endpoint %s: estimated cost $%.4f exceeds remaining authorized $%.4f", endpointID, estCost, auth.RemainingCost())
 				continue
 			}
 		}
@@ -119,6 +123,13 @@ func (e Engine) runModelTaskViaAPIRouter(ctx context.Context, t core.Task, proje
 			_ = router.RecordExecution(projectID, obs)
 			if budgeted {
 				_ = e.Store.ReconcileBudget(projectID, reserved, 0)
+			}
+			if paid {
+				// The provider may have charged for a failed/dispatched call while
+				// reporting no usage. Account the estimate separately so repeated
+				// attempts cannot bypass the authorized ceiling.
+				_ = router.PaidAuth.RecordEstimatedUsage(projectID, t.ID, endpointID,
+					endpointEstimate(ep, req.EstimateTokens), req.EstimateTokens)
 			}
 			lastErr = callErr
 			// Retain output/evidence only on success; switch endpoint for
@@ -158,9 +169,13 @@ func (e Engine) runModelTaskViaAPIRouter(ctx context.Context, t core.Task, proje
 			_ = e.Store.RecordProjectSpend(projectID, res.Cost)
 		}
 		if paid {
-			_ = router.PaidAuth.RecordAuthorizedUsage(projectID, t.ID, endpointID, res.Cost, res.PromptTokens+res.CompletionTokens)
+			if res.UsageReported {
+				_ = router.PaidAuth.RecordAuthorizedUsage(projectID, t.ID, endpointID, res.Cost, res.PromptTokens+res.CompletionTokens)
+			} else {
+				_ = router.PaidAuth.RecordEstimatedUsage(projectID, t.ID, endpointID,
+					endpointEstimate(ep, req.EstimateTokens), req.EstimateTokens)
+			}
 		}
-		_ = router.RecordDecision(projectID, t.ID, dec)
 		rel := t.OutputPath
 		if rel == "" {
 			rel = "output.md"
@@ -179,6 +194,12 @@ func (e Engine) runModelTaskViaAPIRouter(ctx context.Context, t core.Task, proje
 		if err := os.WriteFile(outFile, []byte(res.Content), 0o644); err != nil {
 			return core.Evidence{}, err
 		}
+		costEnv := "cost_usd=unknown"
+		if res.UsageReported {
+			costEnv = fmt.Sprintf("cost_usd=%.6f", res.Cost)
+		} else {
+			costEnv = "cost_usd=unknown (provider did not report usage)"
+		}
 		return core.Evidence{
 			ID: core.ID("ev"), ProjectID: projectID, TaskID: t.ID,
 			Claim:          "Model produced a response saved to " + rel,
@@ -188,7 +209,7 @@ func (e Engine) runModelTaskViaAPIRouter(ctx context.Context, t core.Task, proje
 			Classification: "INFERRED",
 			Output:         res.Content,
 			ExitCode:       0,
-			Environment:    fmt.Sprintf("endpoint=%s model=%s latency_ms=%d cost_usd=%.6f estimated_cost_usd=%.6f billing=%s", endpointID, ep.Model, res.LatencyMillis, res.Cost, endpointEstimate(ep, req.EstimateTokens), strings.ToUpper(ep.Billing)),
+			Environment:    fmt.Sprintf("endpoint=%s model=%s latency_ms=%d %s estimated_cost_usd=%.6f billing=%s", endpointID, ep.Model, res.LatencyMillis, costEnv, endpointEstimate(ep, req.EstimateTokens), strings.ToUpper(ep.Billing)),
 			Limitations: fmt.Sprintf("model-generated content (E5) — not independently verified unless a verify command passes; endpoint=%s model=%s tokens=%d%s%s",
 				endpointID, ep.Model, res.PromptTokens+res.CompletionTokens, cacheNote(res, plan), selectedNote(dec)),
 			CostUSD: res.Cost,

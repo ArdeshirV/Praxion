@@ -1,8 +1,11 @@
 package apirouter
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -288,5 +291,75 @@ func TestRecentDegradationDetectedAndPenalized(t *testing.T) {
 	}
 	if score(Candidate{Stats: st}, TaskRequirement{}) >= score(Candidate{Stats: stableStats}, TaskRequirement{}) {
 		t.Fatalf("degraded endpoint must score lower: degraded=%v stable=%v", st, stableStats)
+	}
+}
+
+func TestDecisionAuditTrailPersistentBoundedAndRedacted(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "exp.db")
+	exp := &Experience{Path: path}
+	dec := Decision{Scope: "project", Selected: "ep-a", Routed: true, Reason: "selected ep-a",
+		Candidates: []Candidate{{EndpointID: "ep-a", Eligible: true}, {EndpointID: "ep-b", Eligible: false, RejectReason: "paid endpoint requires authorization"}}}
+	var ids sync.Map
+	var wg sync.WaitGroup
+	for i := 0; i < 16; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			id, err := exp.RecordDecision("p1", "t1", dec)
+			if err != nil {
+				t.Errorf("record: %v", err)
+				return
+			}
+			ids.Store(id, true)
+		}(i)
+	}
+	wg.Wait()
+	// Reopen to prove persistence across database reopen.
+	reopened := &Experience{Path: path}
+	all, err := reopened.ListDecisions("p1", "t1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(all) != 16 {
+		t.Fatalf("concurrent decisions overwritten/lost: %d", len(all))
+	}
+	seen := map[string]bool{}
+	for _, d := range all {
+		if seen[d.ID] {
+			t.Fatalf("duplicate decision id %s", d.ID)
+		}
+		seen[d.ID] = true
+		if d.Decision.Selected != "ep-a" || len(d.Decision.Candidates) != 2 || d.Decision.Candidates[1].RejectReason == "" {
+			t.Fatalf("decision payload lost: %+v", d)
+		}
+		if d.TaskID != "t1" || d.ProjectID != "p1" || d.CreatedAt.IsZero() {
+			t.Fatalf("identity/timestamp lost: %+v", d)
+		}
+	}
+	// Deterministic ordering and task filter.
+	limited, err := reopened.ListDecisionsLimited("p1", "t1", 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(limited) != 5 || limited[0].ID != all[0].ID || limited[4].ID != all[4].ID {
+		t.Fatalf("bounded order wrong: %d", len(limited))
+	}
+	other, err := reopened.ListDecisions("p1", "other-task")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(other) != 0 {
+		t.Fatalf("task filter leaked decisions: %d", len(other))
+	}
+	// Payload must not contain credentials or the raw prompt.
+	raw, _ := json.Marshal(all)
+	for _, forbidden := range []string{"api_key", "authorization_secret", "Bearer "} {
+		if strings.Contains(string(raw), forbidden) {
+			t.Fatalf("decision payload contains sensitive marker %q", forbidden)
+		}
+	}
+	// Empty project id rejected (no unattributable audit records).
+	if _, err := exp.RecordDecision("", "t", dec); err == nil {
+		t.Fatal("decision without project id must be rejected")
 	}
 }

@@ -276,3 +276,47 @@ func TestAPIRouterRecordsDecisionAndMissingUsageNotMeasured(t *testing.T) {
 		t.Fatalf("routing decision not auditable: %+v", decs)
 	}
 }
+
+func TestPaidUnknownUsageCountsEstimateAgainstCeiling(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Usage block absent: provider did not report usage.
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"choices":[{"message":{"content":"ok"}}]}`)
+	}))
+	defer srv.Close()
+	cfg := `{"schema_version":1,"endpoints":[{"id":"ep-paid","provider":"prov","base_url":"SERVER0/v1","model":"m","billing":"PAID","capabilities":["code"],"context_window":32000,"cost_per_1k_in":1,"cost_per_1k_out":1}]}`
+	e, p, r := apiRouterEngine(t, cfg, []*httptest.Server{srv})
+	// Authorization exactly covers one estimated call (2000 tokens at $1/1K in
+	// and out = $2). After one unknown-usage call the estimate consumes the
+	// ceiling so a retry cannot run.
+	if _, err := r.PaidAuth.AuthorizePaid(apirouter.PaidAuthorization{ProjectID: p, TaskID: "t", EndpointID: "ep-paid", MaxCostUSD: 2.0, MaxTokens: 5000}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Store.Update("TaskCreated", func(st *core.State) error {
+		st.Tasks["t"] = core.Task{ID: "t", ProjectID: p, State: "READY", Mode: "model", Model: "auto", Prompt: "do it",
+			Capabilities: []string{"code"}, Category: "code_generation", Workspace: t.TempDir(), MaxRetries: 3, TimeoutSeconds: 60, Risk: "R1",
+			ExpectedTokens: 2000}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	reports, err := e.RunOnce(context.Background(), p, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reports) != 1 || reports[0].Outcome != "COMPLETED" {
+		t.Fatalf("first paid call should complete: %+v", reports)
+	}
+	auth, _ := r.PaidAuth.GetAuthorization(p, "t", "ep-paid")
+	if auth.UsedCostUSD != 0 || auth.EstimatedCostUSD <= 0 || auth.UnknownUsageCalls != 1 {
+		t.Fatalf("unknown usage must be accounted as an estimate, not measured cost: %+v", auth)
+	}
+	if auth.RemainingCost() > 0.000001 || auth.RemainingTokens() > 3001 {
+		t.Fatalf("estimated usage must consume the authorized ceiling: remaining cost=%v tokens=%d", auth.RemainingCost(), auth.RemainingTokens())
+	}
+	// A second task-call on the same authorization must be rejected (no bypass).
+	dec, sel, _ := r.Select(p, apirouter.TaskRequirement{TaskID: "t", Capabilities: []string{"code"}, EstimateTokens: 500})
+	if dec.Routed {
+		t.Fatalf("exhausted-by-estimate authorization must reject further calls: %s %+v", sel, dec)
+	}
+}

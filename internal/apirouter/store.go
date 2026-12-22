@@ -1,7 +1,9 @@
 package apirouter
 
 import (
+	"crypto/rand"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -66,6 +68,9 @@ CREATE TABLE IF NOT EXISTS authorizations (
     max_tokens INTEGER NOT NULL,
     used_cost_usd REAL NOT NULL DEFAULT 0,
     used_tokens INTEGER NOT NULL DEFAULT 0,
+    estimated_cost_usd REAL NOT NULL DEFAULT 0,
+    estimated_tokens INTEGER NOT NULL DEFAULT 0,
+    unknown_usage_calls INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
     UNIQUE(project_id, task_id, endpoint_id)
 );
@@ -86,6 +91,14 @@ func (e Experience) open() (*sql.DB, error) {
 	if _, err := db.Exec(experienceSchema); err != nil {
 		db.Close()
 		return nil, err
+	}
+	// Additive migration for databases created before estimated accounting.
+	for _, stmt := range []string{
+		`ALTER TABLE authorizations ADD COLUMN estimated_cost_usd REAL NOT NULL DEFAULT 0`,
+		`ALTER TABLE authorizations ADD COLUMN estimated_tokens INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE authorizations ADD COLUMN unknown_usage_calls INTEGER NOT NULL DEFAULT 0`,
+	} {
+		_, _ = db.Exec(stmt) // duplicate-column errors are expected on current schema
 	}
 	_ = os.Chmod(e.Path, 0o600)
 	return db, nil
@@ -399,15 +412,21 @@ func wilsonLower(successes, n int, z float64) float64 {
 // PaidAuthorization is the explicit financial authorization for one paid
 // endpoint used by one task.
 type PaidAuthorization struct {
-	ID          string    `json:"id"`
-	ProjectID   string    `json:"project_id"`
-	TaskID      string    `json:"task_id"`
-	EndpointID  string    `json:"endpoint_id"`
-	MaxCostUSD  float64   `json:"max_cost_usd"`
-	MaxTokens   int       `json:"max_tokens"`
-	UsedCostUSD float64   `json:"used_cost_usd"`
-	UsedTokens  int       `json:"used_tokens"`
-	CreatedAt   time.Time `json:"created_at"`
+	ID          string  `json:"id"`
+	ProjectID   string  `json:"project_id"`
+	TaskID      string  `json:"task_id"`
+	EndpointID  string  `json:"endpoint_id"`
+	MaxCostUSD  float64 `json:"max_cost_usd"`
+	MaxTokens   int     `json:"max_tokens"`
+	UsedCostUSD float64 `json:"used_cost_usd"`
+	UsedTokens  int     `json:"used_tokens"`
+	// EstimatedCostUSD/EstimatedTokens record reservations for paid calls whose
+	// provider did not report usage. Limit enforcement counts used+estimated
+	// so unreported calls cannot silently bypass the authorized ceiling.
+	EstimatedCostUSD  float64   `json:"estimated_cost_usd"`
+	EstimatedTokens   int       `json:"estimated_tokens"`
+	UnknownUsageCalls int       `json:"unknown_usage_calls"`
+	CreatedAt         time.Time `json:"created_at"`
 }
 
 func (e Experience) AuthorizePaid(a PaidAuthorization) (PaidAuthorization, error) {
@@ -446,9 +465,10 @@ func (e Experience) GetAuthorization(projectID, taskID, endpointID string) (Paid
 	defer db.Close()
 	var a PaidAuthorization
 	var at string
-	err = db.QueryRow(`SELECT id,project_id,task_id,endpoint_id,max_cost_usd,max_tokens,used_cost_usd,used_tokens,created_at
+	err = db.QueryRow(`SELECT id,project_id,task_id,endpoint_id,max_cost_usd,max_tokens,used_cost_usd,used_tokens,estimated_cost_usd,estimated_tokens,unknown_usage_calls,created_at
 		FROM authorizations WHERE project_id=? AND task_id=? AND endpoint_id=?`, projectID, taskID, endpointID).
-		Scan(&a.ID, &a.ProjectID, &a.TaskID, &a.EndpointID, &a.MaxCostUSD, &a.MaxTokens, &a.UsedCostUSD, &a.UsedTokens, &at)
+		Scan(&a.ID, &a.ProjectID, &a.TaskID, &a.EndpointID, &a.MaxCostUSD, &a.MaxTokens, &a.UsedCostUSD, &a.UsedTokens,
+			&a.EstimatedCostUSD, &a.EstimatedTokens, &a.UnknownUsageCalls, &at)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return PaidAuthorization{}, fmt.Errorf("no paid authorization for task %s endpoint %s", taskID, endpointID)
@@ -457,6 +477,35 @@ func (e Experience) GetAuthorization(projectID, taskID, endpointID string) (Paid
 	}
 	a.CreatedAt, _ = time.Parse(time.RFC3339Nano, at)
 	return a, nil
+}
+
+// ConsumedCost returns reported usage plus estimated reservations for calls
+// whose provider usage was unknown.
+func (a PaidAuthorization) ConsumedCost() float64 {
+	return a.UsedCostUSD + a.EstimatedCostUSD
+}
+
+// ConsumedTokens returns reported plus estimated token consumption.
+func (a PaidAuthorization) ConsumedTokens() int {
+	return a.UsedTokens + a.EstimatedTokens
+}
+
+// RemainingCost is the cost still within the authorized ceiling.
+func (a PaidAuthorization) RemainingCost() float64 {
+	v := a.MaxCostUSD - a.ConsumedCost()
+	if v < 0 {
+		return 0
+	}
+	return v
+}
+
+// RemainingTokens is the token budget still within the authorized ceiling.
+func (a PaidAuthorization) RemainingTokens() int {
+	v := a.MaxTokens - a.ConsumedTokens()
+	if v < 0 {
+		return 0
+	}
+	return v
 }
 
 // RecordAuthorizedUsage adds actual usage against an authorization. Exceeding
@@ -515,27 +564,63 @@ type RoutingDecision struct {
 	CreatedAt time.Time `json:"created_at"`
 }
 
-// RecordDecision persists a routing decision for auditability.
+// RecordDecision persists a routing decision for auditability. IDs are random
+// so concurrent writers cannot collide or overwrite another decision; the
+// decision is append-only (no ON CONFLICT replacement).
 func (e Experience) RecordDecision(projectID, taskID string, dec Decision) (string, error) {
+	if projectID == "" {
+		return "", errors.New("routing decision requires project_id")
+	}
 	b, err := json.Marshal(dec)
 	if err != nil {
 		return "", err
 	}
 	now := time.Now().UTC()
-	id := fmt.Sprintf("dec_%d", now.UnixNano())
+	id := newID("dec")
 	db, err := e.open()
 	if err != nil {
 		return "", err
 	}
 	defer db.Close()
-	_, err = db.Exec(`INSERT OR REPLACE INTO decisions(id,project_id,task_id,scope,selected,routed,payload,created_at) VALUES (?,?,?,?,?,?,?,?)`,
+	_, err = db.Exec(`INSERT INTO decisions(id,project_id,task_id,scope,selected,routed,payload,created_at) VALUES (?,?,?,?,?,?,?,?)`,
 		id, projectID, taskID, dec.Scope, dec.Selected, boolToInt(dec.Routed), string(b), now.Format(time.RFC3339Nano))
-	return id, err
+	if err != nil {
+		return "", err
+	}
+	return id, nil
+}
+
+func newID(prefix string) string {
+	var b [12]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		// Fallback: time + counter still unique enough for append-only logs.
+		return fmt.Sprintf("%s_%d", prefix, time.Now().UTC().UnixNano())
+	}
+	return prefix + "_" + hex.EncodeToString(b[:])
 }
 
 // ListDecisions returns decisions in chronological order, optionally filtered
-// by project and/or task.
+// by project and/or task. It is bounded by DecisionsDefaultLimit.
 func (e Experience) ListDecisions(projectID, taskID string) ([]RoutingDecision, error) {
+	return e.ListDecisionsLimited(projectID, taskID, DecisionsDefaultLimit)
+}
+
+const (
+	DecisionsDefaultLimit = 1000
+	DecisionsMaxLimit     = 5000
+)
+
+// ListDecisionsLimited returns at most limit decisions (oldest first). A
+// non-positive limit uses the default bound; values above the maximum are
+// clamped. The payload contains only candidate IDs, scores, reasons, stats
+// and routing scope — never credentials, prompts or endpoint secrets.
+func (e Experience) ListDecisionsLimited(projectID, taskID string, limit int) ([]RoutingDecision, error) {
+	if limit <= 0 {
+		limit = DecisionsDefaultLimit
+	}
+	if limit > DecisionsMaxLimit {
+		limit = DecisionsMaxLimit
+	}
 	db, err := e.open()
 	if err != nil {
 		return nil, err
@@ -551,7 +636,8 @@ func (e Experience) ListDecisions(projectID, taskID string) ([]RoutingDecision, 
 		q += " AND task_id=?"
 		args = append(args, taskID)
 	}
-	q += " ORDER BY created_at, id"
+	q += " ORDER BY created_at, id LIMIT ?"
+	args = append(args, limit)
 	rows, err := db.Query(q, args...)
 	if err != nil {
 		return nil, err
@@ -571,4 +657,27 @@ func (e Experience) ListDecisions(projectID, taskID string) ([]RoutingDecision, 
 		out = append(out, d)
 	}
 	return out, rows.Err()
+}
+
+// RecordEstimatedUsage accounts for a paid call whose provider did not report
+// usage, or which failed after dispatch (cost unknown). Estimates are kept
+// separate from reported usage (never presented as measured) but count
+// against remaining authorization so retries/failovers cannot bypass limits.
+func (e Experience) RecordEstimatedUsage(projectID, taskID, endpointID string, estCost float64, estTokens int) error {
+	db, err := e.open()
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	res, err := db.Exec(`UPDATE authorizations SET
+		estimated_cost_usd=estimated_cost_usd+?, estimated_tokens=estimated_tokens+?, unknown_usage_calls=unknown_usage_calls+1
+		WHERE project_id=? AND task_id=? AND endpoint_id=?`, estCost, estTokens, projectID, taskID, endpointID)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return fmt.Errorf("no paid authorization for task %s endpoint %s", taskID, endpointID)
+	}
+	return nil
 }

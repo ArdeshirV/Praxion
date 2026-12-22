@@ -353,8 +353,12 @@ func (a *App) apiDecisions(args []string) int {
 	fs := flag.NewFlagSet("api decisions", flag.ContinueOnError)
 	jsonOut := fs.Bool("json", false, "JSON output")
 	taskID := fs.String("task", "", "filter by task id")
+	limit := fs.Int("limit", apirouter.DecisionsDefaultLimit, "maximum decisions returned (bounded)")
 	if err := fs.Parse(args); err != nil {
 		return 2
+	}
+	if *limit <= 0 {
+		exitErr(errors.New("--limit must be >= 1"))
 	}
 	_ = jsonOut
 	projectID := firstProjectIDFromStore(a)
@@ -370,7 +374,7 @@ func (a *App) apiDecisions(args []string) int {
 		projectID = t.ProjectID
 	}
 	projExp := apirouter.Experience{Path: apirouter.ProjectExperiencePath(a.root)}
-	decs, err := projExp.ListDecisions(projectID, *taskID)
+	decs, err := projExp.ListDecisionsLimited(projectID, *taskID, *limit)
 	if err != nil {
 		exitErr(err)
 	}

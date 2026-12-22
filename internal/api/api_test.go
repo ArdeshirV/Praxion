@@ -798,3 +798,12 @@ func TestWorkspaceInspectionRespectsMode(t *testing.T) {
 		t.Fatalf("verify-workspace must be refused in OBSERVE mode, got %d", resp.StatusCode)
 	}
 }
+
+func TestAPIDecisionsEndpointValidationAndEmpty(t *testing.T) {
+	_, ts := newServer(t)
+	// No api config configured -> explicit 400, not silent empty success.
+	resp, _ := do(t, ts, "GET", "/api/decisions", nil)
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("decisions without api config must 400, got %d", resp.StatusCode)
+	}
+}
