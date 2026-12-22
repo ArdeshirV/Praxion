@@ -596,15 +596,18 @@ func severityFromImpact(impact string) string {
 // checkModelBudget enforces the effective model budget before a model call:
 // the project budget when set, else the global MaxCostUSD ceiling.
 func (e Engine) checkModelBudget(projectID string) error {
-	if e.Cfg.MaxCostUSD > 0 {
-		if spent, err := e.getTotalModelCost(projectID); err == nil && spent >= e.Cfg.MaxCostUSD {
-			return models.BudgetFailure(fmt.Sprintf("BLOCKED_BY_BUDGET: project cost limit $%.4f reached", e.Cfg.MaxCostUSD))
-		}
+	budget, spent, reserved, err := e.Store.ProjectBudget(projectID)
+	if err != nil {
+		return nil
 	}
-	if budget, spent, reserved, err := e.Store.ProjectBudget(projectID); err == nil && budget > 0 {
-		if spent+reserved >= budget {
-			return models.BudgetFailure(fmt.Sprintf("BLOCKED_BY_BUDGET: project budget $%.4f reached (spent $%.4f reserved $%.4f)", budget, spent, reserved))
-		}
+	// Include in-flight reservations in both ceilings so concurrent or
+	// spending-adjacent calls cannot appear under the limit while estimates
+	// are reserved.
+	if e.Cfg.MaxCostUSD > 0 && spent+reserved >= e.Cfg.MaxCostUSD {
+		return models.BudgetFailure(fmt.Sprintf("BLOCKED_BY_BUDGET: project cost limit $%.4f reached", e.Cfg.MaxCostUSD))
+	}
+	if budget > 0 && spent+reserved >= budget {
+		return models.BudgetFailure(fmt.Sprintf("BLOCKED_BY_BUDGET: project budget $%.4f reached (spent $%.4f reserved $%.4f)", budget, spent, reserved))
 	}
 	return nil
 }

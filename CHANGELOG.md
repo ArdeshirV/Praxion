@@ -1,5 +1,14 @@
 # 📜 Changelog
 
+## 0.22.50 — 2026-12-22
+
+### Fixed — budget checks include in-flight reservations
+- `checkModelBudget` and the model-driven cycle budget pre-check now count
+  `spent + reserved` against both the per-engine `max_cost_usd` ceiling and
+  the project budget, closing a window where concurrent/in-flight reservations
+  were ignored by the global ceiling check.
+
+
 ## 0.22.49 — 2026-12-22
 
 ### Verified — crash recovery and paid reservation continuity

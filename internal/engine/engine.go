@@ -520,12 +520,8 @@ func (e Engine) RunModelDrivenCycle(ctx context.Context, projectID string, dryRu
 		// Budget check before discovery: honour the project budget when set,
 		// otherwise the global ceiling.
 		if e.Cfg.MaxCostUSD > 0 {
-			totalCost, err := e.getTotalModelCost(projectID)
-			if err != nil {
-				return nil, fmt.Errorf("budget check failed: %w", err)
-			}
-			if totalCost >= e.Cfg.MaxCostUSD {
-				return nil, fmt.Errorf("model cost budget exceeded: %.4f/%.4f", totalCost, e.Cfg.MaxCostUSD)
+			if err := e.checkModelBudget(projectID); err != nil {
+				return nil, err
 			}
 		}
 		if budget, spent, reserved, berr := e.Store.ProjectBudget(projectID); berr == nil && budget > 0 {
