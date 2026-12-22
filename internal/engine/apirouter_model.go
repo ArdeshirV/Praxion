@@ -192,15 +192,21 @@ func (e Engine) runModelTaskViaAPIRouter(ctx context.Context, t core.Task, proje
 		} else if res.Cost > 0 {
 			_ = e.Store.RecordProjectSpend(projectID, res.Cost)
 		}
+		var reconcileNote string
 		if paid {
 			// Reconcile the reservation exactly once: reported usage releases
 			// the estimate and charges the measured values; unknown usage
-			// retains the conservative estimate as OUTCOME_UNKNOWN-style
-			// SUCCEEDED_USAGE_UNKNOWN (never fabricated as measured zero).
-			_ = router.PaidAuth.FinalizeReservation(reservation.ID, apirouter.FinalizeOutcome{
+			// retains the conservative estimate as SUCCEEDED_USAGE_UNKNOWN
+			// (never fabricated as measured zero).
+			if ferr := router.PaidAuth.FinalizeReservation(reservation.ID, apirouter.FinalizeOutcome{
 				Success: true, UsageReported: res.UsageReported,
 				ReportedIn: res.PromptTokens, ReportedOut: res.CompletionTokens, ReportedCostUSD: res.Cost,
-			})
+			}); ferr != nil {
+				// The provider call already succeeded: do not repeat it. The
+				// reservation stays conservatively consumed and the evidence
+				// records that reconciliation failed.
+				reconcileNote = "; WARNING reconciliation_failed=" + ferr.Error()
+			}
 		}
 		rel := t.OutputPath
 		if rel == "" {
@@ -236,8 +242,8 @@ func (e Engine) runModelTaskViaAPIRouter(ctx context.Context, t core.Task, proje
 			Output:         res.Content,
 			ExitCode:       0,
 			Environment:    fmt.Sprintf("endpoint=%s model=%s latency_ms=%d %s estimated_cost_usd=%.6f billing=%s", endpointID, ep.Model, res.LatencyMillis, costEnv, endpointEstimate(ep, req.EstimateTokens), strings.ToUpper(ep.Billing)),
-			Limitations: fmt.Sprintf("model-generated content (E5) — not independently verified unless a verify command passes; endpoint=%s model=%s tokens=%d%s%s",
-				endpointID, ep.Model, res.PromptTokens+res.CompletionTokens, cacheNote(res, plan), selectedNote(dec)),
+			Limitations: fmt.Sprintf("model-generated content (E5) — not independently verified unless a verify command passes; endpoint=%s model=%s tokens=%d%s%s%s",
+				endpointID, ep.Model, res.PromptTokens+res.CompletionTokens, cacheNote(res, plan), selectedNote(dec), reconcileNote),
 			CostUSD: res.Cost,
 			Tokens:  res.PromptTokens + res.CompletionTokens,
 			At:      time.Now().UTC(),

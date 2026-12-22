@@ -1,5 +1,19 @@
 # 📜 Changelog
 
+## 0.22.42 — 2026-12-22
+
+### Fixed — concurrent reconciliation safety
+- `FinalizeReservation` now uses a conditional state transition
+  (`WHERE state IN (NOT_DISPATCHED, DISPATCHED)`); a concurrent finalizer
+  that loses the race returns without touching authorization accounting, so
+  reconciliation is exactly-once even under parallel callers.
+- If post-call reconciliation fails, the successful provider call is not
+  repeated; the reservation stays conservatively consumed and the evidence
+  records `reconciliation_failed=...`.
+- Test `TestConcurrentFinalizeAccountsExactlyOnce` (12 concurrent finalizers,
+  single accounting, estimate released once).
+
+
 ## 0.22.41 — 2026-12-22
 
 ### Fixed — evidence cost honesty in the legacy model path

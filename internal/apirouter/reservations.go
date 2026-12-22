@@ -283,11 +283,21 @@ func (e Experience) FinalizeReservation(id string, out FinalizeOutcome) error {
 			reason = "usage unavailable; estimate retained conservatively"
 		}
 	}
-	if _, err := tx.Exec(`UPDATE reservations SET state=?, reported_input_tokens=?, reported_output_tokens=?,
-		reported_cost_usd=?, usage_reported=?, completed_at=?, reconciled_at=?, note=? WHERE id=?`,
+	// Conditional transition: only a non-terminal reservation may be
+	// reconciled. RowsAffected==0 means a concurrent finalizer won the race;
+	// returning without touching the authorization is the idempotent outcome
+	// and prevents double accounting.
+	res, uerr := tx.Exec(`UPDATE reservations SET state=?, reported_input_tokens=?, reported_output_tokens=?,
+		reported_cost_usd=?, usage_reported=?, completed_at=?, reconciled_at=?, note=?
+		WHERE id=? AND state IN (?,?)`,
 		newState, out.ReportedIn, out.ReportedOut, out.ReportedCostUSD, boolToInt(out.UsageReported),
-		now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano), reason, id); err != nil {
-		return err
+		now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano), reason, id,
+		ResNotDispatched, ResDispatched)
+	if uerr != nil {
+		return uerr
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return tx.Commit()
 	}
 	if releaseEstimate {
 		if _, err := tx.Exec(`UPDATE authorizations SET

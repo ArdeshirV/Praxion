@@ -507,3 +507,39 @@ func TestInterruptedReservationReconcilesConservative(t *testing.T) {
 		t.Fatal("remaining ceiling must still be reduced")
 	}
 }
+
+func TestConcurrentFinalizeAccountsExactlyOnce(t *testing.T) {
+	exp := &Experience{Path: filepath.Join(t.TempDir(), "exp.db")}
+	if _, err := exp.AuthorizePaid(PaidAuthorization{ProjectID: "p", TaskID: "t", EndpointID: "ep", MaxCostUSD: 5, MaxTokens: 10000}); err != nil {
+		t.Fatal(err)
+	}
+	r, err := exp.ReserveAttempt("p", "t", "exec1", "ep", 0, 100, 100, 0.5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := exp.MarkReservationDispatched(r.ID); err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	for i := 0; i < 12; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_ = exp.FinalizeReservation(r.ID, FinalizeOutcome{
+				Success: true, UsageReported: true, ReportedIn: 80, ReportedOut: 90, ReportedCostUSD: 0.4,
+			})
+		}()
+	}
+	wg.Wait()
+	auth, _ := exp.GetAuthorization("p", "t", "ep")
+	if auth.UsedCostUSD < 0.399 || auth.UsedCostUSD > 0.401 || auth.UsedTokens != 170 {
+		t.Fatalf("concurrent finalize double-accounted: %+v", auth)
+	}
+	if auth.EstimatedCostUSD > 1e-9 || auth.EstimatedTokens != 0 {
+		t.Fatalf("estimate must be released exactly once: %+v", auth)
+	}
+	res, _ := exp.ListReservations("p", "t")
+	if len(res) != 1 || res[0].State != ResSucceededReported {
+		t.Fatalf("reservation state=%+v", res)
+	}
+}
