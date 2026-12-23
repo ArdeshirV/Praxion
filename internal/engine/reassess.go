@@ -40,17 +40,22 @@ func (e Engine) ReassessProject(projectID, reason string) (Reassessment, error) 
 	if !ok {
 		return res, fmt.Errorf("project %s not found", projectID)
 	}
+	// Operating modes gate mutations: OBSERVE/PLAN/REVIEW/RECOVERY do not
+	// materialize tasks (reassessment still reports state read-only).
+	allowWork := modeAllowsWork(core.EffectiveMode(p))
 	// Materialize actionable requirements (explicit command, no linked task).
 	type pending struct {
 		reqID, title string
 		cmd, verify  []string
 	}
 	var todo []pending
-	for _, r := range st.Requirements {
-		if r.ProjectID != projectID || r.TaskID != "" || len(r.Command) == 0 {
-			continue
+	if allowWork {
+		for _, r := range st.Requirements {
+			if r.ProjectID != projectID || r.TaskID != "" || len(r.Command) == 0 {
+				continue
+			}
+			todo = append(todo, pending{r.ID, r.Description, r.Command, r.Verify})
 		}
-		todo = append(todo, pending{r.ID, r.Description, r.Command, r.Verify})
 	}
 	sort.Slice(todo, func(i, j int) bool { return todo[i].reqID < todo[j].reqID })
 	for _, pn := range todo {
@@ -101,7 +106,7 @@ func (e Engine) ReassessProject(projectID, reason string) (Reassessment, error) 
 	}
 	var ptodo []pwork
 	for _, pr := range st.Problems {
-		if pr.ProjectID != projectID || pr.TaskID != "" || len(pr.Command) == 0 {
+		if !allowWork || pr.ProjectID != projectID || pr.TaskID != "" || len(pr.Command) == 0 {
 			continue
 		}
 		switch pr.Status {

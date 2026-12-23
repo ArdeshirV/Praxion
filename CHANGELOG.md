@@ -1,5 +1,13 @@
 # 📜 Changelog
 
+## 0.22.75 — 2026-12-22
+
+### Fixed — reassessment honors operating modes
+- `ReassessProject` no longer materializes requirement/problem tasks in
+  OBSERVE/PLAN/REVIEW/RECOVERY modes; it stays read-only for reporting there.
+  Test `TestReassessHonorsOperatingMode`.
+
+
 ## 0.22.74 — 2026-12-22
 
 ### Verified — post-approval mutation invalidates readiness

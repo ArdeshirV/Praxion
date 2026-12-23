@@ -542,3 +542,27 @@ func mapValues(m map[string]string) []string {
 	}
 	return out
 }
+
+func TestReassessHonorsOperatingMode(t *testing.T) {
+	e, p := newEngine(t)
+	if err := e.Store.Update("Mode", func(st *core.State) error {
+		pr := st.Projects[p]
+		pr.Mode = "OBSERVE"
+		st.Projects[p] = pr
+		st.Requirements["r1"] = core.Requirement{ID: "r1", ProjectID: p, Description: "work", Command: []string{"sh", "-c", "true"}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ra, err := e.ReassessProject(p, "observe")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ra.Materialized) != 0 || ra.Actionable {
+		t.Fatalf("OBSERVE mode must not materialize or execute: %+v", ra)
+	}
+	st, _, _ := e.Store.Load()
+	if len(st.Tasks) != 0 || st.Requirements["r1"].TaskID != "" {
+		t.Fatal("OBSERVE reassessment mutated task linkage")
+	}
+}
