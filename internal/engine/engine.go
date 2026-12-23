@@ -519,15 +519,8 @@ func (e Engine) RunModelDrivenCycle(ctx context.Context, projectID string, dryRu
 	if needsDiscovery {
 		// Budget check before discovery: honour the project budget when set,
 		// otherwise the global ceiling.
-		if e.Cfg.MaxCostUSD > 0 {
-			if err := e.checkModelBudget(projectID); err != nil {
-				return nil, err
-			}
-		}
-		if budget, spent, reserved, berr := e.Store.ProjectBudget(projectID); berr == nil && budget > 0 {
-			if spent+reserved >= budget {
-				return nil, fmt.Errorf("BLOCKED_BY_BUDGET: project budget $%.4f reached (spent $%.4f reserved $%.4f)", budget, spent, reserved)
-			}
+		if err := e.checkModelBudget(projectID); err != nil {
+			return nil, err
 		}
 
 		// Run discovery. DiscoverAndPersist reconciles against existing tasks

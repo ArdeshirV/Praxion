@@ -1,5 +1,14 @@
 # 📜 Changelog
 
+## 0.22.59 — 2026-12-22
+
+### Fixed — unified budget pre-check in model paths
+- Legacy model execution and model-driven cycle now use the single
+  `checkModelBudget` gate (counts `spent + reserved` against both the engine
+  cost ceiling and the project budget) instead of duplicated checks that
+  ignored in-flight reservations.
+
+
 ## 0.22.58 — 2026-12-22
 
 ### Fixed — no reservation leak on project budget rejection

@@ -26,12 +26,8 @@ func (e Engine) runModelTask(ctx context.Context, t core.Task, projectID, execID
 	if e.Router == nil {
 		return core.Evidence{}, fmt.Errorf("model router not configured (provide .praxion/models.json)")
 	}
-	if e.Cfg.MaxCostUSD > 0 {
-		if _, spent, _, err := e.Store.ProjectBudget(projectID); err != nil {
-			return core.Evidence{}, err
-		} else if spent >= e.Cfg.MaxCostUSD {
-			return core.Evidence{}, models.BudgetFailure(fmt.Sprintf("BLOCKED_BY_BUDGET: project cost limit $%.4f reached", e.Cfg.MaxCostUSD))
-		}
+	if err := e.checkModelBudget(projectID); err != nil {
+		return core.Evidence{}, err
 	}
 	// Project-level budget: reserve an estimate atomically before spending so
 	// concurrent workers cannot overspend the same project budget. The
