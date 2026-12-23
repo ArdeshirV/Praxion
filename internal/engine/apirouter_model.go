@@ -94,6 +94,7 @@ func (e Engine) runModelTaskViaAPIRouter(ctx context.Context, t core.Task, proje
 				continue
 			}
 			reservation = r
+			_ = router.PaidAuth.SetReservationEndpointInfo(r.ID, ep.Model, ep.Provider)
 		}
 		// Reserve project budget estimate atomically when project budget is set.
 		var reserved float64

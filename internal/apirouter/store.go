@@ -182,16 +182,25 @@ func (e Experience) Record(o Observation) (bool, error) {
 		return false, err
 	}
 	defer db.Close()
-	res, err := db.Exec(`INSERT OR IGNORE INTO observations
-		(id,scope,project_id,task_id,execution_id,endpoint_id,provider,model,model_version,category,capability,
-		 http_ok,http_reported,failure_kind,task_success,verified,quality,quality_method,
-		 latency_ms,latency_reported,prompt_tokens,completion_tokens,cost_usd,cost_reported,evidence_id,observed_at)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		o.ID, o.Scope, o.ProjectID, o.TaskID, o.ExecutionID, o.EndpointID, o.Provider, o.Model, o.ModelVersion,
-		strings.ToLower(strings.TrimSpace(o.Category)), o.Capability,
-		boolToInt(o.HTTPOK), boolToInt(o.HTTPReported), o.FailureKind, boolInt(o.TaskSuccess), boolInt(o.Verified),
-		o.Quality, o.QualityMethod, o.LatencyMS, boolToInt(o.LatencyReported), o.PromptTokens, o.CompletionTokens,
-		o.CostUSD, boolToInt(o.CostReported), o.EvidenceID, o.ObservedAt.UTC().Format(time.RFC3339Nano))
+	var res sql.Result
+	for attempt := 0; attempt < 20; attempt++ {
+		if attempt > 0 {
+			time.Sleep(time.Duration(5+attempt*5) * time.Millisecond)
+		}
+		res, err = db.Exec(`INSERT OR IGNORE INTO observations
+			(id,scope,project_id,task_id,execution_id,endpoint_id,provider,model,model_version,category,capability,
+			 http_ok,http_reported,failure_kind,task_success,verified,quality,quality_method,
+			 latency_ms,latency_reported,prompt_tokens,completion_tokens,cost_usd,cost_reported,evidence_id,observed_at)
+			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			o.ID, o.Scope, o.ProjectID, o.TaskID, o.ExecutionID, o.EndpointID, o.Provider, o.Model, o.ModelVersion,
+			strings.ToLower(strings.TrimSpace(o.Category)), o.Capability,
+			boolToInt(o.HTTPOK), boolToInt(o.HTTPReported), o.FailureKind, boolInt(o.TaskSuccess), boolInt(o.Verified),
+			o.Quality, o.QualityMethod, o.LatencyMS, boolToInt(o.LatencyReported), o.PromptTokens, o.CompletionTokens,
+			o.CostUSD, boolToInt(o.CostReported), o.EvidenceID, o.ObservedAt.UTC().Format(time.RFC3339Nano))
+		if err == nil || !isBusy(err) {
+			break
+		}
+	}
 	if err != nil {
 		return false, err
 	}
@@ -672,6 +681,14 @@ func (e Experience) RecordDecision(projectID, taskID string, dec Decision) (stri
 		return "", err
 	}
 	return id, nil
+}
+
+func isBusy(err error) bool {
+	if err == nil {
+		return false
+	}
+	s := strings.ToLower(err.Error())
+	return strings.Contains(s, "locked") || strings.Contains(s, "busy")
 }
 
 func newID(prefix string) string {

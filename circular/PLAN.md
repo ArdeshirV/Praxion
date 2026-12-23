@@ -86,6 +86,7 @@ Baseline evidence: `go build ./...` PASS, `go vet ./...` PASS,
 | ROUTER-FEEDBACK-1 | Failed attempts failing acceptance record task_success=false on endpoint observations; HTTP success and task outcome stay distinct | P1 | VERIFIED | `TestAPIRouterVerifyFailureRecordsFailedTaskOutcome`; full suite PASS |
 | RECOVERY-2 | Retry exhaustion honors per-task `max_retries` with engine default fallback | P1 | VERIFIED | `TestEffectiveMaxRetriesHonorsTaskOverride` + engine suite PASS |
 | STORE-1 | Random observation IDs prevent timestamp collisions; execution-level dedup preserved; overrun error precedence in reservation | P0 | VERIFIED | `TestConcurrentObservationsSameEndpointNotDropped`; full suite PASS |
+| FINANCIAL-10 | Reservation request identity + model/provider provenance; SQLITE_BUSY retry on observation inserts | P1 | VERIFIED | apirouter/engine/full suite PASS |
 | DOC-1 | Docs synchronized with implementation (EN + FA README, CHANGELOG, governance, runbook) | P2 | VERIFIED | updated after review (R-14) |
 | PLAT-1 | Linux runtime acceptance | P1 | VERIFIED | full Go test suite on linux/amd64 |
 | PLAT-2 | Windows/macOS runtime acceptance | P3 | NOT_TESTED | cross-compile only (`make dist`) — environment unavailable |
@@ -120,7 +121,7 @@ Status legend: NOT_STARTED / IN_PROGRESS / IMPLEMENTED / VERIFIED.
 
 ## 🏁 Final state
 
-- Version: 0.22.56
+- Version: 0.22.57
 - Git: milestone commits on main `1f94ed3`, `9740fa9`; no push performed
 - Build: `go build ./...` PASS; `go vet ./...` PASS
 - Tests: `go test ./... -count=1` PASS; `-race` PASS

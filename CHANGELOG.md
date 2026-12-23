@@ -1,5 +1,15 @@
 # 📜 Changelog
 
+## 0.22.57 — 2026-12-22
+
+### Fixed — reservation provenance and SQLite busy resilience
+- New reservations carry a unique `request_id` plus `model` and
+  `billing_provider` provenance columns (additive migration for existing
+  databases); the engine populates model/provider from the endpoint config.
+- Observation inserts retry on `SQLITE_BUSY`/locked with bounded backoff so
+  concurrent observation writers do not drop samples.
+
+
 ## 0.22.56 — 2026-12-22
 
 ### Fixed — observation ID collision and overrun precedence

@@ -28,6 +28,9 @@ CREATE TABLE IF NOT EXISTS reservations (
     authorization_id TEXT NOT NULL,
     endpoint_id TEXT NOT NULL,
     attempt INTEGER NOT NULL DEFAULT 0,
+    request_id TEXT NOT NULL DEFAULT '',
+    model TEXT NOT NULL DEFAULT '',
+    billing_provider TEXT NOT NULL DEFAULT '',
     state TEXT NOT NULL,
     est_input_tokens INTEGER NOT NULL DEFAULT 0,
     est_output_tokens INTEGER NOT NULL DEFAULT 0,
@@ -60,6 +63,9 @@ type Reservation struct {
 	AuthorizationID   string     `json:"authorization_id"`
 	EndpointID        string     `json:"endpoint_id"`
 	Attempt           int        `json:"attempt"`
+	RequestID         string     `json:"request_id,omitempty"`
+	Model             string     `json:"model,omitempty"`
+	BillingProvider   string     `json:"billing_provider,omitempty"`
 	State             string     `json:"state"`
 	EstInputTokens    int        `json:"est_input_tokens"`
 	EstOutputTokens   int        `json:"est_output_tokens"`
@@ -79,8 +85,17 @@ type Reservation struct {
 }
 
 func ensureReservationSchema(db *sql.DB) error {
-	_, err := db.Exec(reservationSchema)
-	return err
+	if _, err := db.Exec(reservationSchema); err != nil {
+		return err
+	}
+	for _, stmt := range []string{
+		`ALTER TABLE reservations ADD COLUMN request_id TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE reservations ADD COLUMN model TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE reservations ADD COLUMN billing_provider TEXT NOT NULL DEFAULT ''`,
+	} {
+		_, _ = db.Exec(stmt)
+	}
+	return nil
 }
 
 func parseMaybeTime(s sql.NullString) *time.Time {
@@ -156,11 +171,14 @@ func (e Experience) ReserveAttempt(projectID, taskID, executionID, endpointID st
 		EstInputTokens: estIn, EstOutputTokens: estOut, EstTotalTokens: totalTokens, EstCostUSD: estCost,
 		ReservedCostUSD: estCost, ReservedTokens: totalTokens, CreatedAt: now,
 	}
+	r.RequestID = newID("req")
+	r.Model = ""
+	r.BillingProvider = ""
 	if _, err := tx.Exec(`INSERT INTO reservations
-		(id,project_id,task_id,execution_id,authorization_id,endpoint_id,attempt,state,
+		(id,project_id,task_id,execution_id,authorization_id,endpoint_id,attempt,request_id,state,
 		 est_input_tokens,est_output_tokens,est_total_tokens,est_cost_usd,reserved_cost_usd,reserved_tokens,created_at)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		r.ID, r.ProjectID, r.TaskID, r.ExecutionID, r.AuthorizationID, r.EndpointID, r.Attempt, r.State,
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		r.ID, r.ProjectID, r.TaskID, r.ExecutionID, r.AuthorizationID, r.EndpointID, r.Attempt, r.RequestID, r.State,
 		r.EstInputTokens, r.EstOutputTokens, r.EstTotalTokens, r.EstCostUSD, r.ReservedCostUSD, r.ReservedTokens,
 		now.Format(time.RFC3339Nano)); err != nil {
 		return Reservation{}, err
@@ -426,7 +444,7 @@ func (e Experience) ListReservations(projectID, taskID string) ([]Reservation, e
 	if err := ensureReservationSchema(db); err != nil {
 		return nil, err
 	}
-	q := `SELECT id,project_id,task_id,execution_id,authorization_id,endpoint_id,attempt,state,
+	q := `SELECT id,project_id,task_id,execution_id,authorization_id,endpoint_id,attempt,request_id,model,billing_provider,state,
 		est_input_tokens,est_output_tokens,est_total_tokens,est_cost_usd,reserved_cost_usd,reserved_tokens,
 		reported_input_tokens,reported_output_tokens,reported_cost_usd,usage_reported,
 		created_at,dispatched_at,completed_at,reconciled_at,note FROM reservations WHERE 1=1`
@@ -451,7 +469,8 @@ func (e Experience) ListReservations(projectID, taskID string) ([]Reservation, e
 		var created string
 		var dispatched, completed, reconciled sql.NullString
 		var usageRep int
-		if err := rows.Scan(&r.ID, &r.ProjectID, &r.TaskID, &r.ExecutionID, &r.AuthorizationID, &r.EndpointID, &r.Attempt, &r.State,
+		if err := rows.Scan(&r.ID, &r.ProjectID, &r.TaskID, &r.ExecutionID, &r.AuthorizationID, &r.EndpointID, &r.Attempt,
+			&r.RequestID, &r.Model, &r.BillingProvider, &r.State,
 			&r.EstInputTokens, &r.EstOutputTokens, &r.EstTotalTokens, &r.EstCostUSD, &r.ReservedCostUSD, &r.ReservedTokens,
 			&r.ReportedInTokens, &r.ReportedOutTokens, &r.ReportedCostUSD, &usageRep,
 			&created, &dispatched, &completed, &reconciled, &r.Note); err != nil {
@@ -465,4 +484,20 @@ func (e Experience) ListReservations(projectID, taskID string) ([]Reservation, e
 		out = append(out, r)
 	}
 	return out, rows.Err()
+}
+
+// SetReservationEndpointInfo records the endpoint model and billing provider
+// on a reservation (provenance for the attempt; descriptive only, never
+// modifies accounting).
+func (e Experience) SetReservationEndpointInfo(id, model, provider string) error {
+	db, err := e.open()
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	if err := ensureReservationSchema(db); err != nil {
+		return err
+	}
+	_, err = db.Exec(`UPDATE reservations SET model=?, billing_provider=? WHERE id=?`, model, provider, id)
+	return err
 }
