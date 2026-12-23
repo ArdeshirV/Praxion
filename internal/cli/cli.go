@@ -1650,10 +1650,30 @@ func (a *App) cmdDoctor(args []string) int {
 		fmt.Fprintf(os.Stderr, "praxion doctor: FAILED: config: %v\n", err)
 		return 1
 	}
+	apiScope, apiErr := a.apiConfigHealth()
+	if apiErr != nil {
+		fmt.Fprintf(os.Stderr, "praxion doctor: FAILED: api config: %v\n", apiErr)
+		return 1
+	}
 	fmt.Println("storage: quick_check ok, journal WAL, integrity verified, state consistent")
 	fmt.Println("harness: local process adapter (verified capabilities: start, cancel, timeout, bounded output)")
 	fmt.Println("config: valid")
+	fmt.Printf("api config: %s\n", apiScope)
 	return 0
+}
+
+// apiConfigHealth checks the active API router configuration and reports the
+// resolved scope or a hard error (an invalid local apis.json must surface in
+// diagnostics, never silently fall back).
+func (a *App) apiConfigHealth() (string, error) {
+	res, err := apirouter.ResolveConfig(a.root)
+	if err != nil {
+		return "", err
+	}
+	if res.Scope == "none" {
+		return "none configured", nil
+	}
+	return fmt.Sprintf("%s scope (%d endpoints)", res.Scope, len(res.Config.Endpoints)), nil
 }
 
 func (a *App) cmdConfig(args []string) int {

@@ -1,5 +1,13 @@
 # 📜 Changelog
 
+## 0.22.63 — 2026-12-22
+
+### Improved — doctor reports API router configuration health
+- `praxion doctor` now validates the active API router configuration and
+  reports the resolved scope, failing loudly on an invalid project
+  `apis.json` instead of leaving it undetected. Test `TestAPIConfigHealth`.
+
+
 ## 0.22.62 — 2026-12-22
 
 ### Fixed — minor estimates and CLI validation

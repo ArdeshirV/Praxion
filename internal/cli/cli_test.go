@@ -1,6 +1,10 @@
 package cli
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
 
 func TestValidateListenAddr(t *testing.T) {
 	cases := []struct {
@@ -23,5 +27,24 @@ func TestValidateListenAddr(t *testing.T) {
 		if (err == nil) != c.ok {
 			t.Fatalf("validateListenAddr(%q, token=%v) err=%v want ok=%v", c.addr, c.token, err, c.ok)
 		}
+	}
+}
+
+func TestAPIConfigHealth(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("PRAXION_SYSTEM_APIS", filepath.Join(t.TempDir(), "missing.json"))
+	a := &App{root: root}
+	scope, err := a.apiConfigHealth()
+	if err != nil || scope != "none configured" {
+		t.Fatalf("expected none configured: scope=%q err=%v", scope, err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, ".praxion"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".praxion", "apis.json"), []byte(`{"schema_version":1,"endpoints":[]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.apiConfigHealth(); err == nil {
+		t.Fatal("invalid local api config must surface as a doctor error")
 	}
 }
