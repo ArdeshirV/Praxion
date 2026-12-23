@@ -99,6 +99,7 @@ Baseline evidence: `go build ./...` PASS, `go vet ./...` PASS,
 | CIRCULAR-1 | No-progress stop provenance (reason+fingerprint) and deterministic resumption on changed state, bounded on unchanged state | P0 | VERIFIED | `TestNoProgressStopAndResumeOnNewRequirement` |
 | INSPECT-3 | Marker must begin comment content (prose mentions excluded); out-of-scope historical findings superseded | P1 | VERIFIED | `TestMarkerInProseCommentNotReported`; full suite PASS |
 | CIRCULAR-2 | Reassessment-gated resumption, requirement/problem materialization into linked tasks, semantic fingerprint, diagnostics, end-to-end CLI scenarios | P0 | VERIFIED | `lifecycle_e2e_test.go`, `TestReassessNoActionableStaysStopped`, `TestFingerprintIgnoresExecutorRuntimeNoise`; full suite PASS |
+| CIRCULAR-3 | E2E dependency ordering and ACCEPTED-project completion short-circuit | P1 | VERIFIED | `TestE2EDependencyUnlocksAfterCompletion`, `TestAcceptedProjectShortCircuitsContinue`; full suite PASS |
 | DOC-1 | Docs synchronized with implementation (EN + FA README, CHANGELOG, governance, runbook) | P2 | VERIFIED | updated after review (R-14) |
 | PLAT-1 | Linux runtime acceptance | P1 | VERIFIED | full Go test suite on linux/amd64 |
 | PLAT-2 | Windows/macOS runtime acceptance | P3 | NOT_TESTED | cross-compile only (`make dist`) — environment unavailable |
@@ -133,7 +134,7 @@ Status legend: NOT_STARTED / IN_PROGRESS / IMPLEMENTED / VERIFIED.
 
 ## 🏁 Final state
 
-- Version: 0.22.67
+- Version: 0.22.68
 - Git: milestone commits on main `1f94ed3`, `9740fa9`; no push performed
 - Build: `go build ./...` PASS; `go vet ./...` PASS
 - Tests: `go test ./... -count=1` PASS; `-race` PASS

@@ -188,3 +188,31 @@ func TestE2EAcceptedProjectDoesNotExecuteFurther(t *testing.T) {
 		t.Fatalf("no-work project must not fabricate resumption: %s", out)
 	}
 }
+
+func TestE2EDependencyUnlocksAfterCompletion(t *testing.T) {
+	e := newE2E(t)
+	e.must("project", "create", "--name", "e2ed", "--objective", "dependency")
+	ws := filepath.Join(e.dir, "ws")
+	if err := os.MkdirAll(ws, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dep := firstToken(e.must("task", "create", "--project", "e2ed", "--title", "dep",
+		"--command", "sh -c 'echo D >> order.txt'", "--verify", "sh -c 'test -f order.txt'",
+		"--workspace", ws, "--ready"))
+	child := firstToken(e.must("task", "create", "--project", "e2ed", "--title", "child",
+		"--command", "sh -c 'echo C >> order.txt'", "--verify", "sh -c 'test -f order.txt'",
+		"--workspace", ws, "--dep", dep, "--ready"))
+	// The run loop executes the dependency first, then the dependent once the
+	// dependency is completed (dependency order preserved).
+	e.must("run", "--project", "e2ed", "--parallel", "2")
+	if e.taskState(dep) != "COMPLETED" || e.taskState(child) != "COMPLETED" {
+		t.Fatalf("dependency chain not completed: dep=%s child=%s", e.taskState(dep), e.taskState(child))
+	}
+	b, err := os.ReadFile(filepath.Join(ws, "order.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(string(b)) != "D\nC" {
+		t.Fatalf("dependency order violated: %q", b)
+	}
+}

@@ -1,5 +1,14 @@
 # 📜 Changelog
 
+## 0.22.68 — 2026-12-22
+
+### Verified — dependency ordering and completion short-circuit end-to-end
+- E2E dependency scenario confirms the dependency executes before the
+  dependent and the dependent completes after the dependency.
+- Engine test confirms an ACCEPTED project short-circuits Continue with an
+  explicit completion message and executes nothing.
+
+
 ## 0.22.67 — 2026-12-22
 
 ### Added — controlled resumption, reassessment and backlog reconciliation

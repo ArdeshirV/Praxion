@@ -484,3 +484,23 @@ func TestFingerprintIgnoresExecutorRuntimeNoise(t *testing.T) {
 		t.Fatal("meaningful task change must change the fingerprint")
 	}
 }
+
+func TestAcceptedProjectShortCircuitsContinue(t *testing.T) {
+	e, p := newEngine(t)
+	if err := e.Store.Update("Accepted", func(st *core.State) error {
+		pr := st.Projects[p]
+		pr.Acceptance = "ACCEPTED"
+		st.Projects[p] = pr
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ran := false
+	res, err := e.Continue(p, func() error { ran = true; return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ran || !strings.Contains(res.Recommendation, "ACCEPTED") || res.Stopped {
+		t.Fatalf("accepted project must not execute further: %+v ran=%v", res, ran)
+	}
+}
