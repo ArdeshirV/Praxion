@@ -1,5 +1,13 @@
 # 📜 Changelog
 
+## 0.22.77 — 2026-12-22
+
+### Fixed — API task creation validates evidence-dependency ownership
+- `POST /tasks` rejects unknown or cross-project `evidence_dependencies`
+  before persisting (parity with CLI). Test
+  `TestCreateTaskValidatesEvidenceDependencyOwnership`.
+
+
 ## 0.22.76 — 2026-12-22
 
 ### Fixed — CLI validation for evidence dependencies

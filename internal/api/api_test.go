@@ -832,3 +832,27 @@ func TestCreateProblemCannotForgeTaskLinkOrStatus(t *testing.T) {
 		t.Fatalf("client status must not be accepted: %v", out["status"])
 	}
 }
+
+func TestCreateTaskValidatesEvidenceDependencyOwnership(t *testing.T) {
+	_, ts := newServer(t)
+	pid := mustProject(t, ts)
+	resp, _ := do(t, ts, "POST", "/tasks", map[string]any{
+		"project_id": pid, "title": "bad", "command": []string{"true"},
+		"evidence_dependencies": []string{"task_missing"},
+	})
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("unknown evidence dependency must 400, got %d", resp.StatusCode)
+	}
+	// Cross-project dependency rejected too.
+	_, other := do(t, ts, "POST", "/projects", map[string]any{"name": "other"})
+	opid := other["id"].(string)
+	_, t2 := do(t, ts, "POST", "/tasks", map[string]any{"project_id": opid, "title": "a", "command": []string{"true"}})
+	aid := t2["id"].(string)
+	resp, _ = do(t, ts, "POST", "/tasks", map[string]any{
+		"project_id": pid, "title": "cross", "command": []string{"true"},
+		"evidence_dependencies": []string{aid},
+	})
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("cross-project evidence dependency must 400, got %d", resp.StatusCode)
+	}
+}
