@@ -254,3 +254,13 @@ func TestE2EEvidenceDependencyGating(t *testing.T) {
 	}
 	_ = b
 }
+
+func TestE2EUnknownEvidenceDependencyRejected(t *testing.T) {
+	e := newE2E(t)
+	e.must("project", "create", "--name", "e2ebad", "--objective", "validation")
+	out, err := e.run("task", "create", "--project", "e2ebad", "--title", "bad",
+		"--command", "sh -c 'true'", "--evidence-dep", "task_missing", "--ready")
+	if err == nil {
+		t.Fatalf("unknown evidence dependency must be rejected: %s", out)
+	}
+}

@@ -1043,6 +1043,12 @@ func (a *App) cmdTask(args []string) int {
 					return fmt.Errorf("unknown dependency task %s", d)
 				}
 			}
+			for _, d := range t.EvidenceDependencies {
+				dt, ok := st.Tasks[d]
+				if !ok || dt.ProjectID != p.ID {
+					return fmt.Errorf("unknown evidence dependency task %s", d)
+				}
+			}
 			if t.SubprojectID != "" {
 				sp, ok := st.Subprojects[t.SubprojectID]
 				if !ok || sp.ProjectID != p.ID {

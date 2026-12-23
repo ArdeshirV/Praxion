@@ -1,5 +1,13 @@
 # 📜 Changelog
 
+## 0.22.76 — 2026-12-22
+
+### Fixed — CLI validation for evidence dependencies
+- `task create --evidence-dep` validates every referenced task exists in the
+  same project before persisting (unknown IDs rejected explicitly). Test
+  `TestE2EUnknownEvidenceDependencyRejected`.
+
+
 ## 0.22.75 — 2026-12-22
 
 ### Fixed — reassessment honors operating modes

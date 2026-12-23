@@ -107,6 +107,7 @@ Baseline evidence: `go build ./...` PASS, `go vet ./...` PASS,
 | SECURITY-6 | Problem API create clears client task_id/status/resolved_at; lifecycle linkage is Praxion-owned | P1 | VERIFIED | `TestCreateProblemCannotForgeTaskLinkOrStatus`; full suite PASS |
 | SECURITY-7 | Post-approval mutation of command/verify/workspace invalidates readiness (re-approval required) | P0 | VERIFIED | `TestApprovalInvalidatedByPostApprovalMutation`; full suite PASS |
 | CIRCULAR-5 | Reassessment is read-only for task materialization in OBSERVE/PLAN/REVIEW/RECOVERY modes | P1 | VERIFIED | `TestReassessHonorsOperatingMode`; full suite PASS |
+| SECURITY-8 | CLI task creation validates evidence-dependency task ownership | P1 | VERIFIED | `TestE2EUnknownEvidenceDependencyRejected`; full suite PASS |
 | DOC-1 | Docs synchronized with implementation (EN + FA README, CHANGELOG, governance, runbook) | P2 | VERIFIED | updated after review (R-14) |
 | PLAT-1 | Linux runtime acceptance | P1 | VERIFIED | full Go test suite on linux/amd64 |
 | PLAT-2 | Windows/macOS runtime acceptance | P3 | NOT_TESTED | cross-compile only (`make dist`) — environment unavailable |
@@ -141,7 +142,7 @@ Status legend: NOT_STARTED / IN_PROGRESS / IMPLEMENTED / VERIFIED.
 
 ## 🏁 Final state
 
-- Version: 0.22.75
+- Version: 0.22.76
 - Git: milestone commits on main `1f94ed3`, `9740fa9`; no push performed
 - Build: `go build ./...` PASS; `go vet ./...` PASS
 - Tests: `go test ./... -count=1` PASS; `-race` PASS
