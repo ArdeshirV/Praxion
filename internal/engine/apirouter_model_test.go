@@ -566,3 +566,41 @@ func TestAPIRouterVerifyFailureRecordsFailedTaskOutcome(t *testing.T) {
 		}
 	}
 }
+
+func TestBudgetRejectionReleasesPaidReservation(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("request must not be dispatched when project budget is exhausted")
+	}))
+	defer srv.Close()
+	cfg := `{"schema_version":1,"endpoints":[{"id":"ep-paid","provider":"prov","base_url":"SERVER0/v1","model":"m","billing":"PAID","capabilities":["code"],"context_window":32000,"cost_per_1k_in":1,"cost_per_1k_out":1}]}`
+	e, p, r := apiRouterEngine(t, cfg, []*httptest.Server{srv})
+	if _, err := r.PaidAuth.AuthorizePaid(apirouter.PaidAuthorization{ProjectID: p, TaskID: "t", EndpointID: "ep-paid", MaxCostUSD: 5, MaxTokens: 100000}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Store.Update("BudgetSet", func(st *core.State) error {
+		pr := st.Projects[p]
+		pr.BudgetUSD = 0.01 // smaller than the estimated paid call
+		st.Projects[p] = pr
+		st.Tasks["t"] = core.Task{ID: "t", ProjectID: p, State: "READY", Mode: "model", Model: "auto", Prompt: "x",
+			Capabilities: []string{"code"}, Category: "code_generation", Workspace: t.TempDir(), MaxRetries: 0, TimeoutSeconds: 60, Risk: "R1",
+			ExpectedTokens: 2000}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.RunOnce(context.Background(), p, false); err != nil {
+		t.Fatal(err)
+	}
+	auth, _ := r.PaidAuth.GetAuthorization(p, "t", "ep-paid")
+	if auth.EstimatedCostUSD > 1e-9 || auth.UsedCostUSD != 0 {
+		t.Fatalf("budget rejection must release the paid reservation estimate: %+v", auth)
+	}
+	res, _ := r.PaidAuth.ListReservations(p, "t")
+	if len(res) != 1 || res[0].State != apirouter.ResReconciled {
+		t.Fatalf("reservation state=%+v", res)
+	}
+	_, _, reserved, _ := e.Store.ProjectBudget(p)
+	if reserved != 0 {
+		t.Fatalf("project budget reservation leaked: %v", reserved)
+	}
+}

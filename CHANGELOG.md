@@ -1,5 +1,16 @@
 # 📜 Changelog
 
+## 0.22.58 — 2026-12-22
+
+### Fixed — no reservation leak on project budget rejection
+- When the project budget refuses an estimate after a paid attempt was
+  reserved (nothing dispatched), the paid reservation is finalized
+  `RECONCILED` (estimate released) and, if the dispatch marker fails, the
+  project budget reservation is also released. Previously a budget rejection
+  leaked the paid estimate against the authorization.
+- Test `TestBudgetRejectionReleasesPaidReservation`.
+
+
 ## 0.22.57 — 2026-12-22
 
 ### Fixed — reservation provenance and SQLite busy resilience

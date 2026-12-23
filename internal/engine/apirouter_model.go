@@ -100,13 +100,19 @@ func (e Engine) runModelTaskViaAPIRouter(ctx context.Context, t core.Task, proje
 		var reserved float64
 		budgeted := false
 		if b, _, _ := e.projectBudget(projectID); b > 0 {
-			est := endpointEstimate(ep, req.EstimateTokens)
-			if err := e.Store.ReserveBudget(projectID, est); err != nil {
+			if err := e.Store.ReserveBudget(projectID, estCost); err != nil {
+				if paid {
+					// Nothing was dispatched: release the paid reservation so
+					// a budget rejection does not leak estimate consumption.
+					_ = router.PaidAuth.FinalizeReservation(reservation.ID, apirouter.FinalizeOutcome{
+						PreDispatchError: true, Note: "project budget reservation refused: " + err.Error(),
+					})
+				}
 				exclude = append(exclude, endpointID)
 				lastErr = models.BudgetFailure(err.Error())
 				continue
 			}
-			reserved = est
+			reserved = estCost
 			budgeted = true
 		}
 		if paid {
@@ -114,6 +120,9 @@ func (e Engine) runModelTaskViaAPIRouter(ctx context.Context, t core.Task, proje
 				_ = router.PaidAuth.FinalizeReservation(reservation.ID, apirouter.FinalizeOutcome{
 					PreDispatchError: true, Note: "reservation dispatch marker failed: " + derr.Error(),
 				})
+				if budgeted {
+					_ = e.Store.ReconcileBudget(projectID, reserved, 0)
+				}
 				exclude = append(exclude, endpointID)
 				lastErr = fmt.Errorf("paid endpoint %s: reservation dispatch marker failed: %w", endpointID, derr)
 				continue
