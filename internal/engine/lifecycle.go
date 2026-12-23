@@ -18,11 +18,15 @@ import (
 
 // ContinueResult reports the outcome of a Circular continuation command.
 type ContinueResult struct {
-	Counter    int  `json:"counter"`
-	Threshold  int  `json:"threshold"`
-	Progress   int  `json:"progress"` // project progress after the cycle
-	Progressed bool `json:"progressed"`
-	Stopped    bool `json:"stopped"`
+	Counter        int           `json:"counter"`
+	Threshold      int           `json:"threshold"`
+	Progress       int           `json:"progress"` // project progress after the cycle
+	Progressed     bool          `json:"progressed"`
+	Stopped        bool          `json:"stopped"`
+	Resumed        bool          `json:"resumed,omitempty"`
+	ResumeReason   string        `json:"resume_reason,omitempty"`
+	Reassessment   *Reassessment `json:"reassessment,omitempty"`
+	Recommendation string        `json:"recommendation,omitempty"`
 }
 
 // Continue advances one execution cycle and maintains the deterministic
@@ -40,6 +44,12 @@ func (e Engine) Continue(projectID string, run func() error) (ContinueResult, er
 	if !ok {
 		return res, fmt.Errorf("project %s not found", projectID)
 	}
+	if p.Acceptance == "ACCEPTED" {
+		res.Recommendation = "project is ACCEPTED; no further execution required"
+		res.Progress = p.Progress
+		res.Counter = p.NoProgress
+		return res, nil
+	}
 	before := p.Progress
 	if p.Development == "STOPPED" {
 		// No-progress termination is not a permanent tombstone. A genuinely
@@ -54,8 +64,32 @@ func (e Engine) Continue(projectID string, run func() error) (ContinueResult, er
 			}
 			return res, fmt.Errorf("continuous development is STOPPED (%s); no new requirement, evidence or state change detected — supply new information or run `praxion activate --project %s`", reason, projectID)
 		}
+		// Reassess BEFORE reopening: fingerprint change is only a trigger.
+		// Reassessment reconciles requirements/problems/tasks and determines
+		// whether useful work is actionable. If not, stay safely suspended.
+		ra, rerr := e.ReassessProject(projectID, "state changed after no-progress termination")
+		if rerr != nil {
+			return res, rerr
+		}
+		res.Reassessment = &ra
+		res.Recommendation = ra.Recommendation
+		if !ra.Actionable {
+			// Nothing actionable yet: keep the stop state but refresh the stop
+			// fingerprint so unchanged Continue remains bounded; record why.
+			_ = e.Store.Update("ReassessNoAction", func(s *core.State) error {
+				pj := s.Projects[projectID]
+				pj.StopFingerprint = projectFingerprint(*s, projectID)
+				pj.StopReason = "no actionable work after reassessment: " + ra.Recommendation
+				s.Projects[projectID] = pj
+				return nil
+			})
+			return res, fmt.Errorf("continuous development remains STOPPED: reassessment found no actionable work (%s)", ra.Recommendation)
+		}
 		now := time.Now().UTC()
-		reason := "project state changed after no-progress termination"
+		reason := "reassessment found " + fmt.Sprintf("%d executable task(s) after state change", len(ra.Executable))
+		if len(ra.Materialized) > 0 {
+			reason += fmt.Sprintf(" (%d task(s) materialized from requirements)", len(ra.Materialized))
+		}
 		if err := e.Store.Update("LifecycleResumed", func(st *core.State) error {
 			pj := st.Projects[projectID]
 			pj.Development = "ACTIVE"
@@ -70,11 +104,21 @@ func (e Engine) Continue(projectID string, run func() error) (ContinueResult, er
 		}); err != nil {
 			return res, err
 		}
+		res.Resumed = true
+		res.ResumeReason = reason
 		st, _, err = e.Store.Load()
 		if err != nil {
 			return res, err
 		}
 		p = st.Projects[projectID]
+	}
+	// Reconcile actionable requirements before every cycle so requirements
+	// move through the real scheduler rather than remaining descriptive.
+	if ra, rerr := e.ReassessProject(projectID, "cycle start"); rerr == nil {
+		if res.Reassessment == nil {
+			res.Reassessment = &ra
+		}
+		res.Recommendation = ra.Recommendation
 	}
 
 	if run != nil {
@@ -116,6 +160,10 @@ func (e Engine) Continue(projectID string, run func() error) (ContinueResult, er
 		}); err != nil {
 			return res, err
 		}
+		if ra, rerr := e.ReassessProject(projectID, "no-progress termination"); rerr == nil {
+			res.Reassessment = &ra
+			res.Recommendation = ra.Recommendation
+		}
 	}
 	return res, nil
 }
@@ -152,12 +200,23 @@ func projectFingerprint(st core.State, projectID string) string {
 	}
 	for _, t := range st.Tasks {
 		if t.ProjectID == projectID {
-			f.Tasks = append(f.Tasks, t)
+			// Strip runtime-only fields: executor identity, retry timestamps and
+			// transient reasons must not masquerade as meaningful progress.
+			tc := t
+			tc.Pid, tc.Host, tc.Heartbeat = 0, "", ""
+			tc.RetryAfterSecs, tc.NextRetryAt = 0, nil
+			tc.Worker, tc.Reason, tc.FailureKind = "", "", ""
+			tc.Retries, tc.Continuation = 0, nil
+			f.Tasks = append(f.Tasks, tc)
 		}
 	}
 	for _, ev := range st.Evidence {
 		if ev.ProjectID == projectID {
-			f.Evidence = append(f.Evidence, ev)
+			// Evidence fingerprint is semantic: identity/outcome/classification
+			// and task linkage; repeated identical evidence does not fake progress.
+			fe := ev
+			fe.Output, fe.Limitations, fe.Environment = "", "", ""
+			f.Evidence = append(f.Evidence, fe)
 		}
 	}
 	for _, sp := range st.Subprojects {

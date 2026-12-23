@@ -10,7 +10,7 @@ import (
 	"praxion/internal/discovery"
 )
 
-const Version = "0.22.66"
+const Version = "0.22.67"
 
 type Project struct {
 	ID           string  `json:"id"`
@@ -40,12 +40,17 @@ type Project struct {
 	StopFingerprint string     `json:"stop_fingerprint,omitempty"`
 	ResumeReason    string     `json:"resume_reason,omitempty"`
 	ResumedAt       *time.Time `json:"resumed_at,omitempty"`
+	LastReassessAt  *time.Time `json:"last_reassess_at,omitempty"`
+	ReassessResult  string     `json:"reassess_result,omitempty"`
 }
 type Requirement struct {
-	ID          string `json:"id"`
-	ProjectID   string `json:"project_id"`
-	Description string `json:"description"`
-	Acceptance  string `json:"acceptance"`
+	ID          string   `json:"id"`
+	ProjectID   string   `json:"project_id"`
+	Description string   `json:"description"`
+	Acceptance  string   `json:"acceptance"`
+	Command     []string `json:"command,omitempty"`
+	Verify      []string `json:"verify,omitempty"`
+	TaskID      string   `json:"task_id,omitempty"`
 }
 type Subproject struct {
 	ID           string   `json:"id"`
@@ -180,6 +185,8 @@ type Problem struct {
 	Resolution     string     `json:"resolution,omitempty"`
 	Acceptance     string     `json:"acceptance,omitempty"`
 	TaskID         string     `json:"task_id,omitempty"`
+	Command        []string   `json:"command,omitempty"`
+	Verify         []string   `json:"verify,omitempty"`
 	AssignedWorker string     `json:"assigned_worker,omitempty"`
 	Status         string     `json:"status"` // DISCOVERED, ASSESSED, READY, IN_PROGRESS, BLOCKED, RESOLVED, VERIFIED, REJECTED, DEFERRED, WONT_FIX
 	CreatedAt      time.Time  `json:"created_at"`

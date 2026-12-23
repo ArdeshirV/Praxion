@@ -139,6 +139,7 @@ func New(store core.Store, cfg engine.Config, root string) *Server {
 	m.HandleFunc("POST /executions", s.createExecution)
 	m.HandleFunc("GET /evidence/{id}", s.getEvidence)
 	m.HandleFunc("POST /projects/{id}/continue", s.projectContinue)
+	m.HandleFunc("POST /projects/{id}/reassess", s.projectReassess)
 	m.HandleFunc("POST /projects/{id}/cycle", s.projectCycle)
 	m.HandleFunc("GET /projects/{id}/journal", s.projectJournal)
 	m.HandleFunc("PUT /projects/{id}", s.projectUpdate)
@@ -1927,6 +1928,8 @@ func (s *Server) createRequirement(w http.ResponseWriter, r *http.Request) {
 	}
 	req.ID = core.ID("req")
 	req.ProjectID = p.ID
+	// Task linkage is owned by Praxion materialization, never asserted by a client.
+	req.TaskID = ""
 	updateErr := s.Store.Update("RequirementCreated", func(st *core.State) error {
 		st.Requirements[req.ID] = req
 		return nil
@@ -2533,4 +2536,19 @@ func (s *Server) projectInspectReeval(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) projectReassess(w http.ResponseWriter, r *http.Request) {
+	p, err := s.findProject(r.PathValue("id"))
+	if err != nil {
+		writeErr(w, http.StatusNotFound, err)
+		return
+	}
+	eng := s.engine()
+	ra, rerr := eng.ReassessProject(p.ID, "api reassessment")
+	if rerr != nil {
+		writeErr(w, http.StatusBadRequest, rerr)
+		return
+	}
+	writeJSON(w, http.StatusOK, ra)
 }

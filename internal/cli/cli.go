@@ -503,6 +503,26 @@ func (a *App) cmdProject(args []string) int {
 			exitErr(err)
 		}
 		return a.printStatus(p)
+	case "reassess":
+		fs := flag.NewFlagSet("project reassess", flag.ContinueOnError)
+		proj := fs.String("project", "", "project id or name (required)")
+		if err := fs.Parse(rest); err != nil {
+			return 2
+		}
+		if *proj == "" {
+			exitErr(errors.New("--project is required"))
+		}
+		p, err := a.Project(*proj)
+		if err != nil {
+			exitErr(err)
+		}
+		eng := engine.Engine{Store: a.store, Cfg: a.cfg}
+		ra, err := eng.ReassessProject(p.ID, "explicit reassessment")
+		if err != nil {
+			exitErr(err)
+		}
+		printJSON(ra)
+		return 0
 	case "health":
 		fs := flag.NewFlagSet("project health", flag.ContinueOnError)
 		proj := fs.String("project", "", "project id or name (required)")
@@ -732,6 +752,15 @@ func (a *App) printStatus(p core.Project) int {
 	fmt.Printf("project %s (%s)\n  mode=%s mission=%s development=%s acceptance=%s execution=%s\n",
 		p.Name, p.Domain, core.EffectiveMode(p), p.Mission, p.Development, p.Acceptance, p.Execution)
 	fmt.Printf("  progress=%d no-progress=%d\n", p.Progress, p.NoProgress)
+	if p.StopReason != "" {
+		fmt.Printf("  stop_reason: %s\n", p.StopReason)
+	}
+	if p.ResumeReason != "" && p.ResumedAt != nil {
+		fmt.Printf("  last_resume: %s at %s\n", p.ResumeReason, p.ResumedAt.Format(time.RFC3339))
+	}
+	if p.ReassessResult != "" {
+		fmt.Printf("  reassessment: %s\n", p.ReassessResult)
+	}
 	if ps, perr := a.store.ProblemsSummary(p.ID); perr == nil && ps.Total > 0 {
 		fmt.Printf("  problems: total=%d open=%d critical_open=%d %v\n", ps.Total, ps.Open, ps.CriticalOpen, ps.ByStatus)
 	}
@@ -761,6 +790,8 @@ func (a *App) cmdRequirement(args []string) int {
 		proj := fs.String("project", "", "project id or name (required)")
 		desc := fs.String("desc", "", "requirement description (required)")
 		acc := fs.String("acceptance", "", "acceptance criterion")
+		command := fs.String("command", "", "command to execute when this requirement is materialized into a task")
+		verify := fs.String("verify", "", "independent verification command for the materialized task")
 		if err := fs.Parse(rest); err != nil {
 			return 2
 		}
@@ -773,7 +804,8 @@ func (a *App) cmdRequirement(args []string) int {
 		}
 		var reqID string
 		err = a.store.Update("RequirementAdded", func(st *core.State) error {
-			r := core.Requirement{ID: core.ID("req"), ProjectID: p.ID, Description: *desc, Acceptance: *acc}
+			r := core.Requirement{ID: core.ID("req"), ProjectID: p.ID, Description: *desc, Acceptance: *acc,
+				Command: parseArgv(*command), Verify: parseArgv(*verify)}
 			st.Requirements[r.ID] = r
 			reqID = r.ID
 			return nil
@@ -1271,13 +1303,22 @@ func (a *App) cmdRun(args []string, isContinue bool) int {
 	}
 	res, err := eng.Continue(p.ID, runCycle)
 	if err != nil {
+		if res.Reassessment != nil {
+			fmt.Printf("reassessment: %s\n", res.Reassessment.Recommendation)
+		}
 		exitErr(err)
 	}
+	if res.Resumed {
+		fmt.Printf("resumed: %s\n", res.ResumeReason)
+	}
 	fmt.Printf("progress=%d counter=%d/%d\n", res.Progress, res.Counter, res.Threshold)
+	if res.Recommendation != "" {
+		fmt.Printf("next: %s\n", res.Recommendation)
+	}
 	if res.Stopped {
 		fmt.Println("NO-PROGRESS TERMINATION: continuous development STOPPED after",
 			res.Threshold, "consecutive Continue commands without meaningful progress.")
-		fmt.Println("All state is preserved; issue any other praxion command to reset the counter.")
+		fmt.Println("State preserved; add a new requirement/problem/evidence to trigger reassessment, or run `praxion activate`.")
 		return 2
 	}
 	return 0
@@ -2867,6 +2908,8 @@ func (a *App) cmdProblem(args []string) int {
 		risk := fs.String("risk", "R1", "risk class R0..R3")
 		acceptance := fs.String("acceptance", "", "acceptance criteria")
 		evidence := fs.String("evidence", "", "evidence reference")
+		command := fs.String("command", "", "command to execute when this problem is materialized into a task")
+		verify := fs.String("verify", "", "verification command for the materialized task")
 		if err := fs.Parse(rest); err != nil {
 			return 2
 		}
@@ -2878,6 +2921,7 @@ func (a *App) cmdProblem(args []string) int {
 			exitErr(err)
 		}
 		pr := core.Problem{
+			Command: parseArgv(*command), Verify: parseArgv(*verify),
 			ProjectID: p.ID, Title: *title, Description: *desc, Category: *cat,
 			Origin: *origin, Component: *component, Severity: strings.ToUpper(*severity),
 			Priority: *priority, Risk: strings.ToUpper(*risk), Acceptance: *acceptance,

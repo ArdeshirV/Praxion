@@ -285,6 +285,9 @@ type Health struct {
 	Budget         BudgetHealth        `json:"budget"`
 	Progress       int                 `json:"progress"`
 	NoProgress     int                 `json:"no_progress"`
+	StopReason     string              `json:"stop_reason,omitempty"`
+	ResumeReason   string              `json:"resume_reason,omitempty"`
+	ReassessResult string              `json:"reassess_result,omitempty"`
 	Blocked        []string            `json:"blocked"`
 	Findings       []string            `json:"findings"`
 }
@@ -313,6 +316,7 @@ func ComputeHealth(store core.Store, projectID string) (Health, error) {
 		Development: p.Development, Acceptance: p.Acceptance, Execution: p.Execution,
 		TaskStates: map[string]int{}, Evidence: map[string]int{},
 		Progress: p.Progress, NoProgress: p.NoProgress,
+		StopReason: p.StopReason, ResumeReason: p.ResumeReason, ReassessResult: p.ReassessResult,
 		Incomplete: []string{}, Blocked: []string{}, Findings: []string{},
 	}
 	for _, t := range st.Tasks {

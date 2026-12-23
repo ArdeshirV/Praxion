@@ -127,3 +127,18 @@ Remote/multi-host harness adapters and generative project decomposition beyond
 the structural PDP analysis are not implemented and are not claimed. Product
 reassessment is driven by the operator through `discovery`/`backlog`/`report`
 and is not an autonomous background loop.
+
+
+## Resumption and reassessment (0.22.67)
+
+A changed stop fingerprint triggers `ReassessProject`:
+- requirements/problems with an explicit execution command are materialized
+  once into linked READY Tasks;
+- eligibility is evaluated as if execution were resumed;
+- if no task is actionable the project stays STOPPED with the reassessment
+  reason; only actionable work reopens execution (`resumed` + reason).
+The persisted `reassess_result`, `stop_reason`, `resume_reason` and
+`last_reassess_at` are visible in `praxion project status` / `health` and
+`POST /projects/{id}/reassess`. ACCEPTED projects short-circuit Continue.
+The fingerprint is semantic: executor runtime fields and repeated identical
+evidence do not count as progress.

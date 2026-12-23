@@ -1,5 +1,36 @@
 # 📜 Changelog
 
+## 0.22.67 — 2026-12-22
+
+### Added — controlled resumption, reassessment and backlog reconciliation
+- No-progress resumption is no longer a state flip: a fingerprint change
+  triggers `Engine.ReassessProject`, which reconciles requirements, problems,
+  tasks, dependencies and evidence, materializes requirements/problems that
+  declare an execution command into linked READY Tasks exactly once, and
+  evaluates eligibility as if execution were resumed. If nothing is actionable
+  the project stays STOPPED with the reassessment reason recorded; only
+  actionable work reopens execution (`resumed` + reason).
+- Semantic fingerprint: runtime task fields (pid/host/heartbeat/worker/
+  retries/reason) and long evidence text are excluded so executor noise and
+  repeated identical evidence are not mistaken for meaningful progress;
+  requirements/problems/commands/evidence identity remain meaningful.
+- `Requirement` carries optional `command`/`verify` and `task_id` linkage;
+  `Problem` carries optional `command`/`verify`; CLI `requirement add
+  --command/--verify`, `problem add --command/--verify`; REST accepts fields;
+  client-supplied task linkage cleared on requirement creation.
+- Reassessment persisted on the project (`last_reassess_at`,
+  `reassess_result`) and exposed in `project status`, `project health --json`,
+  `praxion project reassess`, and `POST /projects/{id}/reassess`; Continue
+  output reports resumed reason and next recommendation.
+- ACCEPTED projects short-circuit Continue with an explicit completion message.
+- End-to-end CLI acceptance scenarios (`cmd/praxion/lifecycle_e2e_test.go`):
+  no-progress stop, bounded unchanged continue, new requirement resumes and
+  materializes/executes to COMPLETED, new actionable problem same, independent
+  task not blocked, no fabricated resumption on no-work completion.
+- Engine tests: non-actionable change stays stopped with reassessment reason;
+  fingerprint ignores executor runtime noise.
+
+
 ## 0.22.66 — 2026-12-22
 
 ### Fixed — inspection marker precision and out-of-scope re-evaluation

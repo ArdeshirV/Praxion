@@ -358,7 +358,7 @@ func TestNoProgressStopAndResumeOnNewRequirement(t *testing.T) {
 	}
 	// New requirement changes state -> controlled resumption recorded.
 	if err := e.Store.Update("ReqAdded", func(st *core.State) error {
-		st.Requirements["r1"] = core.Requirement{ID: "r1", ProjectID: p, Description: "new requirement", Acceptance: "tested"}
+		st.Requirements["r1"] = core.Requirement{ID: "r1", ProjectID: p, Description: "run the new requirement", Acceptance: "tested", Command: []string{"sh", "-c", "exit 0"}}
 		return nil
 	}); err != nil {
 		t.Fatal(err)
@@ -432,5 +432,55 @@ func TestReevaluateInspectionFindingsPreservesHistory(t *testing.T) {
 	st2, _, _ := e.Store.Load()
 	if len(st.Problems["fp"].EvidenceRefs) != len(st2.Problems["fp"].EvidenceRefs) {
 		t.Fatalf("evidence duplicated on rerun")
+	}
+}
+
+func TestReassessNoActionableStaysStopped(t *testing.T) {
+	e, p := newEngine(t)
+	e.Cfg.NoProgressThreshold = 1
+	res, err := e.Continue(p, func() error { return nil })
+	if err != nil || !res.Stopped {
+		t.Fatalf("expected stop: %+v err=%v", res, err)
+	}
+	// A change that is not actionable (requirement without command) triggers
+	// reassessment but must not reopen execution.
+	if err := e.Store.Update("ReqNoCmd", func(st *core.State) error {
+		st.Requirements["rn"] = core.Requirement{ID: "rn", ProjectID: p, Description: "descriptive only"}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_, err = e.Continue(p, func() error { return nil })
+	if err == nil || !strings.Contains(err.Error(), "no actionable work") {
+		t.Fatalf("non-actionable change must stay stopped with reassessment reason: %v", err)
+	}
+	st, _, _ := e.Store.Load()
+	if st.Projects[p].Development != "STOPPED" || st.Projects[p].ReassessResult == "" {
+		t.Fatalf("state/reassessment provenance wrong: %+v", st.Projects[p])
+	}
+	// Same state again remains stopped and bounded.
+	if _, err := e.Continue(p, func() error { return nil }); err == nil || !strings.Contains(err.Error(), "STOPPED") {
+		t.Fatalf("unchanged non-actionable state must stay stopped: %v", err)
+	}
+}
+
+func TestFingerprintIgnoresExecutorRuntimeNoise(t *testing.T) {
+	st := core.State{
+		Projects: map[string]core.Project{"p": {ID: "p", Development: "ACTIVE"}},
+		Tasks:    map[string]core.Task{"t": {ID: "t", ProjectID: "p", State: "READY", Command: []string{"true"}}},
+	}
+	a := projectFingerprint(st, "p")
+	task := st.Tasks["t"]
+	task.Pid, task.Host, task.Heartbeat, task.RetryAfterSecs = 1234, "host", "now", 30
+	task.Worker, task.Reason, task.Retries = "w1", "runtime note", 3
+	st.Tasks["t"] = task
+	b := projectFingerprint(st, "p")
+	if a != b {
+		t.Fatal("runtime executor/retry noise must not change the semantic fingerprint")
+	}
+	task.Command = []string{"rm", "-rf", "/"}
+	st.Tasks["t"] = task
+	if projectFingerprint(st, "p") == a {
+		t.Fatal("meaningful task change must change the fingerprint")
 	}
 }
