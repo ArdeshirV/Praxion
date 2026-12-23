@@ -1,5 +1,14 @@
 # 📜 Changelog
 
+## 0.22.73 — 2026-12-22
+
+### Security — problem creation cannot assert task linkage or lifecycle status
+- `POST /projects/{id}/problems` clears client-supplied `task_id`, `status`
+  and `resolved_at`; problems always start `DISCOVERED` and task linkage is
+  set only by Praxion materialization/promotion. Test
+  `TestCreateProblemCannotForgeTaskLinkOrStatus`.
+
+
 ## 0.22.72 — 2026-12-22
 
 ### Security — manual evidence cannot forge VERIFIED task evidence

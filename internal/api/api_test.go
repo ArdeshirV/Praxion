@@ -815,3 +815,20 @@ func TestAPIDecisionsEndpointValidationAndEmpty(t *testing.T) {
 		t.Fatalf("decisions without api config must 400, got %d", resp.StatusCode)
 	}
 }
+
+func TestCreateProblemCannotForgeTaskLinkOrStatus(t *testing.T) {
+	_, ts := newServer(t)
+	pid := mustProject(t, ts)
+	resp, out := do(t, ts, "POST", "/projects/"+pid+"/problems", map[string]any{
+		"title": "forged", "task_id": "fake_task", "status": "VERIFIED", "category": "defect", "severity": "LOW",
+	})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create: %d %v", resp.StatusCode, out)
+	}
+	if out["task_id"] != "" && out["task_id"] != nil {
+		t.Fatalf("client task_id must be cleared: %v", out["task_id"])
+	}
+	if out["status"] != "DISCOVERED" {
+		t.Fatalf("client status must not be accepted: %v", out["status"])
+	}
+}

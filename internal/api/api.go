@@ -2047,6 +2047,11 @@ func (s *Server) createProblem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.ProjectID = p.ID
+	// Task linkage and lifecycle status are Praxion-owned; a client cannot
+	// assert a forged task link or skip the discovery lifecycle on create.
+	req.TaskID = ""
+	req.Status = ""
+	req.ResolvedAt = nil
 	if req.Category == "" {
 		req.Category = "defect"
 	}
