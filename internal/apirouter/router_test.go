@@ -565,17 +565,20 @@ func TestAuthorizationChangeIsAuditedAndOverrunSurfaced(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	rows, err := db.Query(`SELECT action, old_max_cost_usd, new_max_cost_usd FROM authorization_events WHERE project_id='p' ORDER BY created_at, id`)
+	rows, err := db.Query(`SELECT action, authorization_id, old_max_cost_usd, new_max_cost_usd FROM authorization_events WHERE project_id='p' ORDER BY created_at, id`)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer rows.Close()
 	var actions []string
 	for rows.Next() {
-		var action string
+		var action, authID string
 		var oldC, newC float64
-		if err := rows.Scan(&action, &oldC, &newC); err != nil {
+		if err := rows.Scan(&action, &authID, &oldC, &newC); err != nil {
 			t.Fatal(err)
+		}
+		if authID != a1.ID {
+			t.Fatalf("authorization event references wrong authorization id: %q want %q", authID, a1.ID)
 		}
 		actions = append(actions, action)
 	}

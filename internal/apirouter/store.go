@@ -477,14 +477,18 @@ func (e Experience) AuthorizePaid(a PaidAuthorization) (PaidAuthorization, error
 		return PaidAuthorization{}, err
 	}
 	defer tx.Rollback()
-	var oldCost, oldTokens int
+	var oldTokens int
 	var oldCostUSD float64
-	_ = tx.QueryRow(`SELECT max_cost_usd, max_tokens FROM authorizations WHERE project_id=? AND task_id=? AND endpoint_id=?`,
-		a.ProjectID, a.TaskID, a.EndpointID).Scan(&oldCostUSD, &oldTokens)
-	_ = oldCost
+	var existingID string
+	err = tx.QueryRow(`SELECT id, max_cost_usd, max_tokens FROM authorizations WHERE project_id=? AND task_id=? AND endpoint_id=?`,
+		a.ProjectID, a.TaskID, a.EndpointID).Scan(&existingID, &oldCostUSD, &oldTokens)
 	action := "created"
-	if oldTokens > 0 || oldCostUSD > 0 {
+	authID := a.ID
+	if err == nil {
 		action = "updated"
+		authID = existingID
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return PaidAuthorization{}, err
 	}
 	if _, err = tx.Exec(`INSERT INTO authorizations(id,project_id,task_id,endpoint_id,max_cost_usd,max_tokens,used_cost_usd,used_tokens,created_at)
 		VALUES (?,?,?,?,?,?,0,0,?)
@@ -495,7 +499,7 @@ func (e Experience) AuthorizePaid(a PaidAuthorization) (PaidAuthorization, error
 	if _, err = tx.Exec(`INSERT INTO authorization_events
 		(id,authorization_id,project_id,task_id,endpoint_id,action,old_max_cost_usd,new_max_cost_usd,old_max_tokens,new_max_tokens,created_at)
 		VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
-		newID("authev"), a.ProjectID+"_"+a.TaskID+"_"+a.EndpointID, a.ProjectID, a.TaskID, a.EndpointID, action,
+		newID("authev"), authID, a.ProjectID, a.TaskID, a.EndpointID, action,
 		oldCostUSD, a.MaxCostUSD, oldTokens, a.MaxTokens, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
 		return PaidAuthorization{}, err
 	}

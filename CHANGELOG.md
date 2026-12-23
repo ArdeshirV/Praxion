@@ -1,5 +1,15 @@
 # 📜 Changelog
 
+## 0.22.60 — 2026-12-22
+
+### Fixed — authorization audit references the real authorization ID
+- `AuthorizePaid` resolves the existing authorization ID on update (and only
+  treats a genuinely absent row as a create, propagating query errors), so
+  `authorization_events.authorization_id` always references the stored
+  authorization instead of a synthetic composite string; duplicate-event
+  column handling remains correct.
+
+
 ## 0.22.59 — 2026-12-22
 
 ### Fixed — unified budget pre-check in model paths
