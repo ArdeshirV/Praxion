@@ -61,11 +61,12 @@ func (e Engine) ReassessProject(projectID, reason string) (Reassessment, error) 
 				return nil
 			}
 			now := time.Now().UTC()
+			tid := core.ID("task")
 			t := core.Task{
-				ID: core.ID("task"), ProjectID: projectID, Title: pn.title,
+				ID: tid, ProjectID: projectID, Title: pn.title,
 				State: "DRAFT", Risk: "R1", Mode: "process", Command: pn.cmd, Verify: pn.verify,
 				TimeoutSeconds: 600, MaxRetries: e.Cfg.MaxRetries, Priority: 2,
-				Workspace: materializedWorkspace(p.Workspace, e.CircularRoot(), core.ID("ws")),
+				Workspace: materializedWorkspace(p.Workspace, e.CircularRoot(), tid),
 				Reason:    "materialized from requirement " + req.ID,
 			}
 			if err := core.Transition(&t, "READY"); err != nil {
@@ -126,19 +127,22 @@ func (e Engine) ReassessProject(projectID, reason string) (Reassessment, error) 
 			if priority == 0 {
 				priority = 2
 			}
+			tid := core.ID("task")
 			t := core.Task{
-				ID: core.ID("task"), ProjectID: projectID, Title: pw.title,
+				ID: tid, ProjectID: projectID, Title: pw.title,
 				State: "DRAFT", Risk: risk, Mode: "process", Command: pw.cmd, Verify: pw.verify,
 				TimeoutSeconds: 600, MaxRetries: e.Cfg.MaxRetries, Priority: priority,
-				Workspace: materializedWorkspace(p.Workspace, e.CircularRoot(), core.ID("ws")),
+				Workspace: materializedWorkspace(p.Workspace, e.CircularRoot(), tid),
 				Reason:    "materialized from problem " + pr.ID,
 			}
 			if err := core.Transition(&t, "READY"); err != nil {
 				return err
 			}
+			if err := core.TransitionProblem(&pr, core.ProblemReady); err != nil {
+				return err
+			}
 			s.Tasks[t.ID] = t
 			pr.TaskID = t.ID
-			pr.Status = core.ProblemReady
 			s.Problems[pr.ID] = pr
 			taskID = t.ID
 			return core.Validate(*s)

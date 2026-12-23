@@ -504,3 +504,41 @@ func TestAcceptedProjectShortCircuitsContinue(t *testing.T) {
 		t.Fatalf("accepted project must not execute further: %+v ran=%v", res, ran)
 	}
 }
+
+func TestMaterializedProblemKeepsRiskAndApprovalGate(t *testing.T) {
+	e, p := newEngine(t)
+	e.Cfg.NoProgressThreshold = 1
+	_, _ = e.Continue(p, func() error { return nil })
+	if err := e.Store.Update("NewProblem", func(st *core.State) error {
+		st.Problems["r2p"] = core.Problem{ID: "r2p", ProjectID: p, Title: "risky change", Origin: "manual",
+			Status: core.ProblemDiscovered, Risk: "R2", Severity: "HIGH",
+			Command: []string{"sh", "-c", "echo x > risky.txt"}, Verify: []string{"sh", "-c", "test -f risky.txt"}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Reassess must materialize but NOT mark R2 task executable without approval.
+	ra, err := e.ReassessProject(p, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ra.Materialized) != 1 || ra.Actionable {
+		t.Fatalf("R2 materialized task must not be actionable without approval: %+v", ra)
+	}
+	if !strings.Contains(strings.Join(mapValues(ra.Blocked), " "), "approval") {
+		t.Fatalf("blocked reason must mention approval: %+v", ra.Blocked)
+	}
+	st, _, _ := e.Store.Load()
+	mk := st.Tasks[ra.Materialized[0]]
+	if mk.Risk != "R2" || mk.ApprovedDigest != "" {
+		t.Fatalf("materialized risk/approval wrong: %+v", mk)
+	}
+}
+
+func mapValues(m map[string]string) []string {
+	out := make([]string, 0, len(m))
+	for _, v := range m {
+		out = append(out, v)
+	}
+	return out
+}

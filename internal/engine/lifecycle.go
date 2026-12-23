@@ -88,7 +88,7 @@ func (e Engine) Continue(projectID string, run func() error) (ContinueResult, er
 		now := time.Now().UTC()
 		reason := "reassessment found " + fmt.Sprintf("%d executable task(s) after state change", len(ra.Executable))
 		if len(ra.Materialized) > 0 {
-			reason += fmt.Sprintf(" (%d task(s) materialized from requirements)", len(ra.Materialized))
+			reason += fmt.Sprintf(" (%d task(s) materialized from requirements/problems)", len(ra.Materialized))
 		}
 		if err := e.Store.Update("LifecycleResumed", func(st *core.State) error {
 			pj := st.Projects[projectID]

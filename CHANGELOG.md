@@ -1,5 +1,17 @@
 # 📜 Changelog
 
+## 0.22.69 — 2026-12-22
+
+### Fixed — materialized problem transitions and stable workspaces
+- Materialized problems now transition through the validated lifecycle
+  (`DISCOVERED/ASSESSED/READY` -> `READY`) instead of assigning status
+  directly; R2/R3 problems materialize with their risk class and remain
+  gated by the existing approval digest (test added).
+- Materialized tasks use the generated task ID in their default workspace path
+  (no separate random workspace id); resume reason text covers both
+  requirements and problems.
+
+
 ## 0.22.68 — 2026-12-22
 
 ### Verified — dependency ordering and completion short-circuit end-to-end
