@@ -1,5 +1,15 @@
 # 📜 Changelog
 
+## 0.22.62 — 2026-12-22
+
+### Fixed — minor estimates and CLI validation
+- Discovery/decomposition cost estimate prompts no longer concatenate the
+  project context twice; prioritization estimate separates objective and
+  constraints with a space.
+- `praxion api experience --scope` rejects values other than `project` or
+  `system` instead of silently returning an empty result.
+
+
 ## 0.22.61 — 2026-12-22
 
 ### Fixed — secrets file safety

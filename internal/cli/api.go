@@ -179,6 +179,9 @@ func (a *App) apiExperience(args []string) int {
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
+	if *scope != "" && *scope != "project" && *scope != "system" {
+		exitErr(fmt.Errorf("invalid --scope %q (expected project or system)", *scope))
+	}
 	sysPath, err := apirouter.SystemExperiencePath()
 	if err != nil {
 		exitErr(err)

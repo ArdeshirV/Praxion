@@ -91,6 +91,7 @@ Baseline evidence: `go build ./...` PASS, `go vet ./...` PASS,
 | BUDGET-2 | Unified budget pre-check (spent + reserved) across legacy model and model-driven cycle paths | P1 | VERIFIED | engine suite PASS |
 | FINANCIAL-12 | Authorization audit events reference the stored authorization ID; query errors propagated | P2 | VERIFIED | apirouter suite PASS |
 | SECURITY-2 | Secrets file writes refuse corrupt/unparseable files, validate path/name, enforce 0600 | P0 | VERIFIED | `TestSecretsFileSetRefusesCorruptFile`; full suite PASS |
+| OPS-2 | Cost-estimate prompt hygiene and `api experience --scope` validation | P2 | VERIFIED | cli/engine/apirouter suites PASS |
 | DOC-1 | Docs synchronized with implementation (EN + FA README, CHANGELOG, governance, runbook) | P2 | VERIFIED | updated after review (R-14) |
 | PLAT-1 | Linux runtime acceptance | P1 | VERIFIED | full Go test suite on linux/amd64 |
 | PLAT-2 | Windows/macOS runtime acceptance | P3 | NOT_TESTED | cross-compile only (`make dist`) — environment unavailable |
@@ -125,7 +126,7 @@ Status legend: NOT_STARTED / IN_PROGRESS / IMPLEMENTED / VERIFIED.
 
 ## 🏁 Final state
 
-- Version: 0.22.61
+- Version: 0.22.62
 - Git: milestone commits on main `1f94ed3`, `9740fa9`; no push performed
 - Build: `go build ./...` PASS; `go vet ./...` PASS
 - Tests: `go test ./... -count=1` PASS; `-race` PASS

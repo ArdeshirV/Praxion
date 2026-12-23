@@ -58,7 +58,7 @@ func (e Engine) DiscoverAndPersist(ctx context.Context, projectID, modelName str
 	}
 	spend := chatRes.Cost
 	if !chatRes.UsageReported {
-		spend = e.estimateModelCost(modelName, projectContext+observations+projectContext)
+		spend = e.estimateModelCost(modelName, projectContext+observations)
 	}
 	_ = e.Store.RecordProjectSpend(projectID, spend)
 	valid := make([]discovery.DiscoveryItem, 0, len(items))
@@ -178,7 +178,7 @@ func (e Engine) PrioritizeBacklog(ctx context.Context, projectID, modelName stri
 	}
 	spend := chatRes.Cost
 	if !chatRes.UsageReported {
-		spend = e.estimateModelCost(modelName, p.Objective+strings.Join(constraints, " "))
+		spend = e.estimateModelCost(modelName, p.Objective+" "+strings.Join(constraints, " "))
 	}
 	_ = e.Store.RecordProjectSpend(projectID, spend)
 
