@@ -10,7 +10,7 @@ import (
 	"praxion/internal/discovery"
 )
 
-const Version = "0.22.60"
+const Version = "0.22.61"
 
 type Project struct {
 	ID           string  `json:"id"`

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -633,5 +634,33 @@ func TestPromptComponentChangeInvalidatesStableHash(t *testing.T) {
 	c := CompilePrompt([]PromptComponent{{ID: "instructions", Content: "v1"}, {ID: "skill:s", Content: "body"}}, "other")
 	if a.StableHash != c.StableHash || a.StableText != c.StableText {
 		t.Fatal("changing only dynamic content must not change stable prefix/hash")
+	}
+}
+
+func TestSecretsFileSetRefusesCorruptFile(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "secrets.json")
+	if err := os.WriteFile(path, []byte("{corrupt"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sf := SecretsFile{Path: path}
+	if err := sf.Set("KEY", "value"); err == nil {
+		t.Fatal("must not overwrite a corrupt secrets file")
+	}
+	b, _ := os.ReadFile(path)
+	if string(b) != "{corrupt" {
+		t.Fatalf("corrupt secrets file was overwritten: %q", b)
+	}
+	// Fresh file succeeds with private permissions.
+	fresh := filepath.Join(dir, "fresh.json")
+	if err := (SecretsFile{Path: fresh}).Set("KEY", "value"); err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Stat(fresh)
+	if err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("secrets permissions: %v err=%v", fi.Mode().Perm(), err)
+	}
+	if got := (SecretsFile{Path: fresh}).Get("KEY"); got != "value" {
+		t.Fatalf("get=%q", got)
 	}
 }

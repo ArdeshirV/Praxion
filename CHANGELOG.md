@@ -1,5 +1,15 @@
 # 📜 Changelog
 
+## 0.22.61 — 2026-12-22
+
+### Fixed — secrets file safety
+- `SecretsFile.Set` refuses to overwrite a corrupt/unparseable secrets file
+  (previously a parse error was ignored and the file was rewritten from an
+  empty map, erasing every stored credential); validates the path and secret
+  name and creates the file with 0600 permissions. Test
+  `TestSecretsFileSetRefusesCorruptFile`.
+
+
 ## 0.22.60 — 2026-12-22
 
 ### Fixed — authorization audit references the real authorization ID

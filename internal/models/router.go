@@ -705,9 +705,21 @@ func (s SecretsFile) Get(name string) string {
 }
 
 func (s SecretsFile) Set(name, value string) error {
+	if s.Path == "" {
+		return fmt.Errorf("secrets file path is required")
+	}
+	if name == "" {
+		return fmt.Errorf("secret name is required")
+	}
 	m := map[string]string{}
 	if b, err := os.ReadFile(s.Path); err == nil {
-		_ = json.Unmarshal(b, &m)
+		if uerr := json.Unmarshal(b, &m); uerr != nil {
+			// Refuse to overwrite a corrupt secrets file: silently starting
+			// with an empty map would erase every other stored credential.
+			return fmt.Errorf("secrets file %s is not valid JSON: %w", s.Path, uerr)
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
 	}
 	m[name] = value
 	b, err := json.MarshalIndent(m, "", "  ")
