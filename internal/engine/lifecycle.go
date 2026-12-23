@@ -2,9 +2,13 @@ package engine
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"os"
 	"runtime"
+	"sort"
 	"strings"
 	"time"
 
@@ -36,10 +40,42 @@ func (e Engine) Continue(projectID string, run func() error) (ContinueResult, er
 	if !ok {
 		return res, fmt.Errorf("project %s not found", projectID)
 	}
-	if p.Development == "STOPPED" {
-		return res, fmt.Errorf("continuous development is STOPPED (no-progress termination); issue a different command to reset the counter")
-	}
 	before := p.Progress
+	if p.Development == "STOPPED" {
+		// No-progress termination is not a permanent tombstone. A genuinely
+		// changed project state (new requirement, problem, task, evidence,
+		// workspace or progress) reopens controlled execution and records why;
+		// an unchanged workspace cannot restart the same wasteful loop.
+		fp := projectFingerprint(st, projectID)
+		if p.StopFingerprint == "" || fp == p.StopFingerprint {
+			reason := p.StopReason
+			if reason == "" {
+				reason = "no-progress termination"
+			}
+			return res, fmt.Errorf("continuous development is STOPPED (%s); no new requirement, evidence or state change detected — supply new information or run `praxion activate --project %s`", reason, projectID)
+		}
+		now := time.Now().UTC()
+		reason := "project state changed after no-progress termination"
+		if err := e.Store.Update("LifecycleResumed", func(st *core.State) error {
+			pj := st.Projects[projectID]
+			pj.Development = "ACTIVE"
+			pj.Execution = "WAITING"
+			pj.NoProgress = 0
+			pj.ResumeReason = reason
+			pj.ResumedAt = &now
+			pj.StopReason = ""
+			pj.StopFingerprint = ""
+			st.Projects[projectID] = pj
+			return nil
+		}); err != nil {
+			return res, err
+		}
+		st, _, err = e.Store.Load()
+		if err != nil {
+			return res, err
+		}
+		p = st.Projects[projectID]
+	}
 
 	if run != nil {
 		if err := run(); err != nil {
@@ -61,6 +97,8 @@ func (e Engine) Continue(projectID string, run func() error) (ContinueResult, er
 		if p.NoProgress >= e.Cfg.NoProgressThreshold {
 			p.Development = "STOPPED"
 			p.Execution = "TERMINATED"
+			p.StopReason = fmt.Sprintf("no meaningful progress for %d consecutive Continue cycles (threshold %d)", p.NoProgress, e.Cfg.NoProgressThreshold)
+			p.StopFingerprint = projectFingerprint(*st, projectID)
 			res.Stopped = true
 		}
 		st.Projects[projectID] = p
@@ -80,6 +118,61 @@ func (e Engine) Continue(projectID string, run func() error) (ContinueResult, er
 		}
 	}
 	return res, nil
+}
+
+// projectFingerprint hashes the meaningful, inspectable state of one project
+// (requirements, problems, tasks, evidence, workspace, progress) for
+// deterministic resumption decisions. Volatile no-progress metadata is
+// excluded; maps are marshaled with sorted keys by encoding/json.
+func projectFingerprint(st core.State, projectID string) string {
+	proj, ok := st.Projects[projectID]
+	type finger struct {
+		Workspace   string
+		Model       string
+		Progress    int
+		Req         []core.Requirement
+		Problems    []core.Problem
+		Tasks       []core.Task
+		Evidence    []core.Evidence
+		Subprojects []core.Subproject
+	}
+	f := finger{Progress: proj.Progress}
+	if ok {
+		f.Workspace, f.Model = proj.Workspace, proj.Model
+	}
+	for _, r := range st.Requirements {
+		if r.ProjectID == projectID {
+			f.Req = append(f.Req, r)
+		}
+	}
+	for _, pr := range st.Problems {
+		if pr.ProjectID == projectID {
+			f.Problems = append(f.Problems, pr)
+		}
+	}
+	for _, t := range st.Tasks {
+		if t.ProjectID == projectID {
+			f.Tasks = append(f.Tasks, t)
+		}
+	}
+	for _, ev := range st.Evidence {
+		if ev.ProjectID == projectID {
+			f.Evidence = append(f.Evidence, ev)
+		}
+	}
+	for _, sp := range st.Subprojects {
+		if sp.ProjectID == projectID {
+			f.Subprojects = append(f.Subprojects, sp)
+		}
+	}
+	sort.Slice(f.Req, func(i, j int) bool { return f.Req[i].ID < f.Req[j].ID })
+	sort.Slice(f.Problems, func(i, j int) bool { return f.Problems[i].ID < f.Problems[j].ID })
+	sort.Slice(f.Tasks, func(i, j int) bool { return f.Tasks[i].ID < f.Tasks[j].ID })
+	sort.Slice(f.Evidence, func(i, j int) bool { return f.Evidence[i].ID < f.Evidence[j].ID })
+	sort.Slice(f.Subprojects, func(i, j int) bool { return f.Subprojects[i].ID < f.Subprojects[j].ID })
+	b, _ := json.Marshal(f)
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
 }
 
 // UserCommand resets the no-progress counter: the user issued a command other

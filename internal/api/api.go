@@ -208,6 +208,7 @@ func New(store core.Store, cfg engine.Config, root string) *Server {
 	m.HandleFunc("PUT /problems/{id}", s.updateProblem)
 	m.HandleFunc("POST /problems/{id}/status", s.problemStatus)
 	m.HandleFunc("POST /problems/{id}/promote", s.promoteProblem)
+	m.HandleFunc("POST /projects/{id}/inspect/reeval", s.projectInspectReeval)
 
 	// API-centric router observability
 	m.HandleFunc("GET /api/config", s.apiConfig)
@@ -2510,4 +2511,26 @@ func (s *Server) apiAuthorizations(w http.ResponseWriter, r *http.Request) {
 		auths = []apirouter.PaidAuthorization{}
 	}
 	writeJSON(w, http.StatusOK, auths)
+}
+
+func (s *Server) projectInspectReeval(w http.ResponseWriter, r *http.Request) {
+	p, err := s.findProject(r.PathValue("id"))
+	if err != nil {
+		writeErr(w, http.StatusNotFound, err)
+		return
+	}
+	st, _, lerr := s.Store.Load()
+	if lerr == nil {
+		if cur, ok := st.Projects[p.ID]; ok && !modeAllowsWork(core.EffectiveMode(cur)) {
+			writeErr(w, http.StatusConflict, fmt.Errorf("project mode %s does not permit inspection re-evaluation", core.EffectiveMode(cur)))
+			return
+		}
+	}
+	eng := s.engine()
+	res, rerr := eng.ReevaluateInspectionFindings(p.ID)
+	if rerr != nil {
+		writeErr(w, http.StatusBadRequest, rerr)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
 }

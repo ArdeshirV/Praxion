@@ -261,6 +261,8 @@ func Run(args []string) int {
 		return app.cmdCycle(rest)
 	case "problem":
 		return app.cmdProblem(rest)
+	case "inspect":
+		return app.cmdInspect(rest)
 	default:
 		fmt.Fprintf(os.Stderr, "praxion: unknown command %q\n\n", cmd)
 		usage()
@@ -2811,6 +2813,38 @@ func (a *App) cmdCycle(args []string) int {
 	}
 	usage()
 	return 2
+}
+
+// cmdInspect provides inspection maintenance. `inspect reeval` re-evaluates
+// historical inspection findings with the corrected scanner, preserving
+// original records and transitioning only demonstrated false positives to
+// SUPERSEDED with explicit evidence.
+func (a *App) cmdInspect(args []string) int {
+	if len(args) == 0 || args[0] != "reeval" {
+		exitErr(errors.New("usage: praxion inspect reeval --project P"))
+	}
+	fs := flag.NewFlagSet("inspect reeval", flag.ContinueOnError)
+	proj := fs.String("project", "", "project id or name (required)")
+	if err := fs.Parse(args[1:]); err != nil {
+		return 2
+	}
+	if *proj == "" {
+		exitErr(errors.New("--project is required"))
+	}
+	p, err := a.Project(*proj)
+	if err != nil {
+		exitErr(err)
+	}
+	if !modeAllowsWork(core.EffectiveMode(p)) {
+		exitErr(fmt.Errorf("project mode %s does not permit inspection re-evaluation", core.EffectiveMode(p)))
+	}
+	eng := a.newEngine()
+	res, err := eng.ReevaluateInspectionFindings(p.ID)
+	if err != nil {
+		exitErr(err)
+	}
+	printJSON(res)
+	return 0
 }
 
 func (a *App) cmdProblem(args []string) int {

@@ -232,6 +232,9 @@ func isTextExt(ext, name string) bool {
 }
 
 func scanMarkers(rep *Report, abs, rel, path string, lim Limits) {
+	if _, err := os.Stat(abs); err != nil {
+		return
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return
@@ -240,12 +243,21 @@ func scanMarkers(rep *Report, abs, rel, path string, lim Limits) {
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 64*1024), 256*1024)
 	line := 0
+	// Lexical state carried across lines: markers inside multi-line raw strings
+	// (backtick-delimited) or block comments are not reported. This is lexical
+	// scanning, not a language parser: uncertain constructs are treated
+	// conservatively (only comment-delimited markers outside strings count).
+	inRaw, inBlock := false, false
 	for sc.Scan() {
 		line++
 		text := sc.Text()
 		if len(text) > 2000 {
 			text = text[:2000]
 		}
+		startRaw, startBlock := inRaw, inBlock
+		_, inRaw, inBlock = advanceLexicalState(text, inRaw, inBlock)
+		// A line wholly inside a raw string has no comment markers.
+		// Lines with an inline comment outside strings are handled below.
 		for _, kind := range markerKinds {
 			idx := strings.Index(text, kind)
 			if idx < 0 {
@@ -265,7 +277,7 @@ func scanMarkers(rep *Report, abs, rel, path string, lim Limits) {
 			}
 			// A marker is a TODO-style comment, not a word inside code/strings
 			// (e.g. the scanner's own marker list or prose in string literals).
-			if !markerInComment(text, idx) {
+			if !markerIsInComment(text, idx, startRaw, startBlock) {
 				continue
 			}
 			if len(rep.Markers) >= lim.MaxMarkers {
@@ -313,6 +325,77 @@ func markerInComment(text string, idx int) bool {
 	}
 	return false
 }
+
+// advanceLexicalState updates cross-line block-comment and backtick raw-string
+// state for one line. Returns whether a comment was active at line start
+// (unused by caller order) plus end states. A marker is reported only when it
+// is at line depth inside a comment; markers inside raw strings are skipped by
+// checking against the state computed up to the marker.
+func advanceLexicalState(line string, inRaw, inBlock bool) (startedInComment bool, rawEnd, blockEnd bool) {
+	raw, block := inRaw, inBlock
+	startedInComment = inBlock
+	for i := 0; i < len(line); i++ {
+		c := line[i]
+		if raw {
+			if c == '\\' && i+1 < len(line) {
+				i++
+				continue
+			}
+			if c == '`' {
+				raw = false
+			}
+			continue
+		}
+		if block {
+			if c == '*' && i+1 < len(line) && line[i+1] == '/' {
+				block = false
+				i++
+			}
+			continue
+		}
+		if c == '`' {
+			raw = true
+			continue
+		}
+		if c == '/' && i+1 < len(line) {
+			if line[i+1] == '/' {
+				break // rest of line is line comment
+			}
+			if line[i+1] == '*' {
+				block = true
+				i++
+				continue
+			}
+		}
+	}
+	return startedInComment, raw, block
+}
+
+// markerIsInComment reports whether a marker at idx is inside comment text,
+// honoring cross-line raw-string and block-comment state. Lexical scanning
+// only: quoted strings on the same line and backtick raw strings (including
+// multi-line) are excluded; unsupported literal forms are treated
+// conservatively (no finding).
+func markerIsInComment(text string, idx int, inRaw, inBlock bool) bool {
+	if inBlock {
+		return true
+	}
+	if inRaw {
+		// The marker counts only if a closing backtick appears before it and
+		// a comment delimiter follows on the remainder.
+		raw, _ := bool2(inRaw), false
+		_ = raw
+		prefix := text[:idx]
+		closeIdx := strings.IndexByte(prefix, '`')
+		if closeIdx < 0 {
+			return false
+		}
+		return markerInComment(prefix[closeIdx+1:]+text[idx:], idx-closeIdx-1)
+	}
+	return markerInComment(text, idx)
+}
+
+func bool2(b bool) bool { return b }
 
 func isWordByte(b byte) bool {
 	return b == '_' || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')

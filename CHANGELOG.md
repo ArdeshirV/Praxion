@@ -1,5 +1,40 @@
 # 📜 Changelog
 
+## 0.22.65 — 2026-12-22
+
+### Added — historical inspection finding re-evaluation (INSPECT-1)
+- New problem lifecycle state `SUPERSEDED` (with explicit reason and evidence
+  required), reachable from open states and reopenable to `READY`.
+- `inspection.RecheckMarker` / `RecheckMarker` + `Engine.ReevaluateInspectionFindings`:
+  re-checks historical marker findings against current file content with the
+  corrected lexical scanner. Demonstrated false positives transition to
+  `SUPERSEDED` with a resolution reason and evidence reference; genuine findings
+  stay active; unavailable/unreproducible locations are preserved unchanged
+  (absence of reproduction is not proof of false positive). Re-running is
+  idempotent and appends no duplicate evidence.
+- CLI `praxion inspect reeval --project P`, REST `POST /projects/{id}/inspect/reeval`
+  (operating-mode gated).
+- Applied to Praxion's own project: 40 historical findings re-evaluated,
+  10 quoted-string false positives superseded, 30 preserved.
+
+### Improved — workspace inspection precision (INSPECT-2)
+- Lexical scanner tracks cross-line backtick raw strings and block comments
+  (`advanceLexicalState`, `markerIsInComment`) so markers inside multi-line raw
+  strings are not reported. Lexical scanning only, not parser-level; ambiguous
+  constructs are handled conservatively.
+- Documented supported syntax and limits remain lexical.
+
+### Added — reliable resumption after no progress (CIRCULAR-1)
+- No-progress termination now records `stop_reason` and a deterministic
+  `stop_fingerprint` of project meaningful state. `Continue` on unchanged state
+  stays bounded and stopped; a changed state (new requirement, problem, task,
+  evidence, workspace, progress) reopens execution, resets the counter, and
+  records `resume_reason`/`resumed_at`. Provenance survives restarts.
+- Tests: `TestNoProgressStopAndResumeOnNewRequirement`,
+  `TestReevaluateInspectionFindingsPreservesHistory`,
+  `TestMarkerInsideMultilineRawStringNotReported`.
+
+
 ## 0.22.64 — 2026-12-22
 
 ### Fixed — marker scanner false positives from quoted strings

@@ -1279,7 +1279,7 @@ func (s Store) CreateProblem(p Problem) (Problem, error) {
 		}
 		for _, existing := range st.Problems {
 			if existing.ProjectID == p.ProjectID && strings.EqualFold(strings.TrimSpace(existing.Title), strings.TrimSpace(p.Title)) &&
-				existing.Status != ProblemResolved && existing.Status != ProblemVerified && existing.Status != ProblemRejected && existing.Status != ProblemWontFix {
+				existing.Status != ProblemResolved && existing.Status != ProblemVerified && existing.Status != ProblemRejected && existing.Status != ProblemWontFix && existing.Status != ProblemSuperseded {
 				return fmt.Errorf("duplicate open problem: %s", existing.ID)
 			}
 		}
@@ -1372,12 +1372,15 @@ func (s Store) TransitionProblemStatus(id, to, resolution string, evidenceRefs [
 		if to == ProblemVerified && len(evidenceRefs) == 0 && len(p.EvidenceRefs) == 0 {
 			return errors.New("VERIFIED requires acceptance evidence")
 		}
-		if to == ProblemResolved {
+		if to == ProblemResolved || to == ProblemSuperseded {
 			now := time.Now().UTC()
 			p.ResolvedAt = &now
 			if resolution != "" {
 				p.Resolution = resolution
 			}
+		}
+		if to == ProblemSuperseded && resolution == "" {
+			return errors.New("SUPERSEDED requires a re-evaluation reason")
 		}
 		p.EvidenceRefs = append(p.EvidenceRefs, evidenceRefs...)
 		st.Problems[id] = p

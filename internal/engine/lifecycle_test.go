@@ -334,3 +334,103 @@ func TestStuckAssignedOnForeignHostIsPreserved(t *testing.T) {
 		t.Fatalf("foreign-host owned task must be preserved: %+v", s)
 	}
 }
+
+func TestNoProgressStopAndResumeOnNewRequirement(t *testing.T) {
+	e, p := newEngine(t)
+	e.Cfg.NoProgressThreshold = 2
+	for i := 0; i < 2; i++ {
+		res, err := e.Continue(p, func() error { return nil })
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i == 1 && !res.Stopped {
+			t.Fatalf("expected stop at threshold: %+v", res)
+		}
+	}
+	// Same state: bounded, does not restart.
+	if _, err := e.Continue(p, func() error { return nil }); err == nil || !strings.Contains(err.Error(), "STOPPED") {
+		t.Fatalf("unchanged state must stay stopped: %v", err)
+	}
+	st, _, _ := e.Store.Load()
+	proj := st.Projects[p]
+	if proj.Development != "STOPPED" || proj.StopReason == "" || proj.StopFingerprint == "" {
+		t.Fatalf("stop provenance not preserved: %+v", proj)
+	}
+	// New requirement changes state -> controlled resumption recorded.
+	if err := e.Store.Update("ReqAdded", func(st *core.State) error {
+		st.Requirements["r1"] = core.Requirement{ID: "r1", ProjectID: p, Description: "new requirement", Acceptance: "tested"}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ran := false
+	res, err := e.Continue(p, func() error { ran = true; return nil })
+	if err != nil {
+		t.Fatalf("new requirement must allow resumption: %v", err)
+	}
+	if !ran || res.Counter != 1 {
+		t.Fatalf("resumption did not execute/count correctly: %+v ran=%v", res, ran)
+	}
+	st, _, _ = e.Store.Load()
+	proj = st.Projects[p]
+	if proj.Development != "ACTIVE" || proj.ResumeReason == "" || proj.ResumedAt == nil {
+		t.Fatalf("resume provenance missing: %+v", proj)
+	}
+}
+
+func TestReevaluateInspectionFindingsPreservesHistory(t *testing.T) {
+	e, p := newEngine(t)
+	ws := t.TempDir()
+	if err := os.WriteFile(filepath.Join(ws, "go.mod"), []byte("module demox\n\ngo 1.24\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Line 2: marker inside a string literal (false positive under old scanner).
+	// Line 3: genuine comment marker.
+	body := "package demox\nvar x = \"TODO inside string\"\n// FIXME: genuine finding\n"
+	if err := os.WriteFile(filepath.Join(ws, "a.go"), []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Store.Update("Setup", func(st *core.State) error {
+		pr := st.Projects[p]
+		pr.Workspace = ws
+		st.Projects[p] = pr
+		st.Problems["fp"] = core.Problem{ID: "fp", ProjectID: p, Title: "TODO marker in a.go:2", Origin: "inspection", Component: "a.go", Status: core.ProblemDiscovered, Risk: "R1", Severity: "LOW"}
+		st.Problems["gen"] = core.Problem{ID: "gen", ProjectID: p, Title: "FIXME marker in a.go:3", Origin: "inspection", Component: "a.go", Status: core.ProblemDiscovered, Risk: "R1", Severity: "MEDIUM"}
+		st.Problems["gone"] = core.Problem{ID: "gone", ProjectID: p, Title: "TODO marker in missing.go:1", Origin: "inspection", Component: "missing.go", Status: core.ProblemDiscovered, Risk: "R1", Severity: "LOW"}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	res, err := e.ReevaluateInspectionFindings(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Superseded) != 1 || res.Superseded[0] != "fp" {
+		t.Fatalf("false positive not superseded: %+v", res)
+	}
+	if len(res.Genuine) != 1 || res.Genuine[0] != "gen" || len(res.Inconclusive) != 1 || res.Inconclusive[0] != "gone" {
+		t.Fatalf("genuine/inconclusive handling wrong: %+v", res)
+	}
+	st, _, _ := e.Store.Load()
+	if st.Problems["fp"].Status != core.ProblemSuperseded || !strings.Contains(st.Problems["fp"].Resolution, "SUPERSEDED") || len(st.Problems["fp"].EvidenceRefs) == 0 || st.Problems["fp"].ResolvedAt == nil {
+		t.Fatalf("false positive lifecycle provenance missing: %+v", st.Problems["fp"])
+	}
+	if st.Problems["gen"].Status != core.ProblemDiscovered {
+		t.Fatalf("genuine finding must stay active: %+v", st.Problems["gen"])
+	}
+	if st.Problems["gone"].Status != core.ProblemDiscovered {
+		t.Fatalf("unreproducible finding must stay unchanged: %+v", st.Problems["gone"])
+	}
+	// Idempotent: second run does not re-transition or duplicate.
+	res2, err := e.ReevaluateInspectionFindings(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res2.Superseded) != 0 || res2.Checked != 2 {
+		t.Fatalf("re-evaluation not idempotent: %+v", res2)
+	}
+	st2, _, _ := e.Store.Load()
+	if len(st.Problems["fp"].EvidenceRefs) != len(st2.Problems["fp"].EvidenceRefs) {
+		t.Fatalf("evidence duplicated on rerun")
+	}
+}

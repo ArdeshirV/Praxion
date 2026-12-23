@@ -94,6 +94,9 @@ Baseline evidence: `go build ./...` PASS, `go vet ./...` PASS,
 | OPS-2 | Cost-estimate prompt hygiene and `api experience --scope` validation | P2 | VERIFIED | cli/engine/apirouter suites PASS |
 | OPS-3 | Doctor validates and reports API router config scope, hard error on invalid local config | P2 | VERIFIED | `TestAPIConfigHealth`; full suite PASS |
 | INSPECT-1 | Marker scanner ignores comment delimiters inside quoted strings (no false TODO/FIXME findings) | P2 | VERIFIED | `TestMarkerInsideQuotedStringNotReported`; full suite PASS |
+| INSPECT-1 | Historical marker finding re-evaluation: SUPERSEDED state with reason/evidence, corrected-scanner recheck, genuine preserved, unreproducible untouched, idempotent | P1 | VERIFIED | `TestReevaluateInspectionFindingsPreservesHistory`; ran on Praxion project (40 checked, 10 superseded, 30 preserved) |
+| INSPECT-2 | Lexical scanner tracks multi-line raw strings and block comments; conservative lexical limits documented | P1 | VERIFIED | `TestMarkerInsideMultilineRawStringNotReported`, `TestMarkerInsideQuotedStringNotReported` |
+| CIRCULAR-1 | No-progress stop provenance (reason+fingerprint) and deterministic resumption on changed state, bounded on unchanged state | P0 | VERIFIED | `TestNoProgressStopAndResumeOnNewRequirement` |
 | DOC-1 | Docs synchronized with implementation (EN + FA README, CHANGELOG, governance, runbook) | P2 | VERIFIED | updated after review (R-14) |
 | PLAT-1 | Linux runtime acceptance | P1 | VERIFIED | full Go test suite on linux/amd64 |
 | PLAT-2 | Windows/macOS runtime acceptance | P3 | NOT_TESTED | cross-compile only (`make dist`) — environment unavailable |
@@ -128,7 +131,7 @@ Status legend: NOT_STARTED / IN_PROGRESS / IMPLEMENTED / VERIFIED.
 
 ## 🏁 Final state
 
-- Version: 0.22.64
+- Version: 0.22.65
 - Git: milestone commits on main `1f94ed3`, `9740fa9`; no push performed
 - Build: `go build ./...` PASS; `go vet ./...` PASS
 - Tests: `go test ./... -count=1` PASS; `-race` PASS

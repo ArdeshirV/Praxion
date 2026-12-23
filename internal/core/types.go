@@ -10,7 +10,7 @@ import (
 	"praxion/internal/discovery"
 )
 
-const Version = "0.22.64"
+const Version = "0.22.65"
 
 type Project struct {
 	ID           string  `json:"id"`
@@ -31,6 +31,15 @@ type Project struct {
 	NoProgress   int     `json:"no_progress"`
 	Progress     int     `json:"progress"`
 	LastProgress int     `json:"last_progress"`
+	// No-progress termination provenance: exact stopping reason and a
+	// deterministic fingerprint of project state at stop time. A later
+	// Continue whose fingerprint differs (new requirement, problem, task,
+	// evidence, changed workspace) reopens controlled execution and records
+	// why it resumed. Unchanged state stays terminated.
+	StopReason      string     `json:"stop_reason,omitempty"`
+	StopFingerprint string     `json:"stop_fingerprint,omitempty"`
+	ResumeReason    string     `json:"resume_reason,omitempty"`
+	ResumedAt       *time.Time `json:"resumed_at,omitempty"`
 }
 type Requirement struct {
 	ID          string `json:"id"`
@@ -189,19 +198,21 @@ const (
 	ProblemRejected   = "REJECTED"
 	ProblemDeferred   = "DEFERRED"
 	ProblemWontFix    = "WONT_FIX"
+	ProblemSuperseded = "SUPERSEDED"
 )
 
 var problemTransitions = map[string][]string{
-	ProblemDiscovered: {ProblemAssessed, ProblemReady, ProblemRejected, ProblemDeferred, ProblemWontFix},
-	ProblemAssessed:   {ProblemReady, ProblemInProgress, ProblemBlocked, ProblemRejected, ProblemDeferred, ProblemWontFix},
-	ProblemReady:      {ProblemInProgress, ProblemBlocked, ProblemDeferred, ProblemWontFix},
-	ProblemInProgress: {ProblemResolved, ProblemBlocked, ProblemDeferred},
-	ProblemBlocked:    {ProblemReady, ProblemInProgress, ProblemDeferred, ProblemWontFix},
+	ProblemDiscovered: {ProblemAssessed, ProblemReady, ProblemRejected, ProblemDeferred, ProblemWontFix, ProblemSuperseded},
+	ProblemAssessed:   {ProblemReady, ProblemInProgress, ProblemBlocked, ProblemRejected, ProblemDeferred, ProblemWontFix, ProblemSuperseded},
+	ProblemReady:      {ProblemInProgress, ProblemBlocked, ProblemDeferred, ProblemWontFix, ProblemSuperseded},
+	ProblemInProgress: {ProblemResolved, ProblemBlocked, ProblemDeferred, ProblemSuperseded},
+	ProblemBlocked:    {ProblemReady, ProblemInProgress, ProblemDeferred, ProblemWontFix, ProblemSuperseded},
 	ProblemResolved:   {ProblemVerified, ProblemReopened()},
 	ProblemVerified:   {ProblemReopened()},
 	ProblemDeferred:   {ProblemReady, ProblemInProgress, ProblemWontFix},
 	ProblemRejected:   {ProblemReady},
 	ProblemWontFix:    {ProblemReady},
+	ProblemSuperseded: {ProblemReady},
 }
 
 // ProblemReopened is the state used when a resolved/verified problem regresses.

@@ -116,3 +116,26 @@ func TestMarkerInsideQuotedStringNotReported(t *testing.T) {
 		t.Fatalf("markers inside strings must not be reported: %+v", rep.Markers)
 	}
 }
+
+func TestMarkerInsideMultilineRawStringNotReported(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module demo\n\ngo 1.24\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	body := "package demo\n" +
+		"var doc = `line one\n" +
+		"// TODO inside raw string\n" +
+		"FIXME inside raw string\n" +
+		"`\n" +
+		"// TODO: real comment\n"
+	if err := os.WriteFile(filepath.Join(root, "a.go"), []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rep, err := Inspect(root, DefaultLimits())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Markers) != 1 || rep.Markers[0].Line != 6 {
+		t.Fatalf("multiline raw string markers must be ignored: %+v", rep.Markers)
+	}
+}
