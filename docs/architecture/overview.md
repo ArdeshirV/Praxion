@@ -124,3 +124,18 @@ Recent outcomes are tracked separately in a rolling window; degradation versus
 the historical rate lowers the score and is reported in candidate reasons.
 Paid authorizations enforce both cost and estimated-token limits at selection
 and immediately before dispatch.
+
+
+## Inspection findings lifecycle
+
+Workspace inspection is a bounded lexical scanner (not a language parser) over
+product source files, skipping docs/tests/vendored/build/secret paths. It
+tracks quoted strings, escaped quotes, backtick raw strings (including
+multi-line) and block comments; unsupported constructs are treated
+conservatively. Historical marker findings can be re-evaluated against current
+content with `praxion inspect reeval --project P` (or
+`POST /projects/{id}/inspect/reeval`). Demonstrated false positives transition
+to the `SUPERSEDED` state with an explicit reason and evidence reference;
+genuine findings stay active; unreproducible locations remain unchanged
+(absence of reproduction is not evidence of false positive). Re-evaluation is
+idempotent and preserves original records.

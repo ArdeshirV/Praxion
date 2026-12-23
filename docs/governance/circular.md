@@ -27,6 +27,16 @@ One `praxion continue` = one execution cycle:
 
 ## 🛑 No-progress termination
 
+Termination is recorded with `stop_reason` and a deterministic
+`stop_fingerprint` over the project's meaningful state (requirements, problems,
+tasks, evidence, subprojects, workspace, model, progress). An unchanged
+`continue` stays stopped and bounded. If the fingerprint changes (new
+requirement/problem/task/evidence, workspace or model change), the next
+`continue` reopens the project (`ACTIVE`, counter reset) and records
+`resume_reason` and `resumed_at`; `praxion activate --project P` remains an
+explicit manual reset. Provenance persists across restarts.
+
+
 The counter lives in the store (`no_progress` on the project), incremented only
 by `praxion continue` when a cycle produced no meaningful progress (no task
 completion). It resets when:
