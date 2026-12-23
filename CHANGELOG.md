@@ -1,5 +1,14 @@
 # 📜 Changelog
 
+## 0.22.71 — 2026-12-22
+
+### Verified — approval digest covers every security-relevant task property
+- Test `TestDigestCoversWorkspaceVerifyRiskAndEvidenceDeps` asserts that
+  changes to verify command, workspace, risk class, mode, timeout, evidence
+  dependencies, resources, prompt and model invalidate the approval digest,
+  while runtime/attempt fields do not, and hashing is deterministic.
+
+
 ## 0.22.70 — 2026-12-22
 
 ### Security — workspace containment at the execution boundary

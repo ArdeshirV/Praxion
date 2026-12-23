@@ -743,8 +743,8 @@ func TestDigestIgnoresAttemptRuntimeButCoversPackage(t *testing.T) {
 }
 
 func TestVersionMatchesRelease(t *testing.T) {
-	if Version != "0.22.70" {
-		t.Fatalf("core.Version=%q must match VERSION 0.22.70", Version)
+	if Version != "0.22.71" {
+		t.Fatalf("core.Version=%q must match VERSION 0.22.71", Version)
 	}
 }
 
@@ -1024,5 +1024,31 @@ func TestCheckpointRestorePreservesFinancialLedger(t *testing.T) {
 	p := st.Projects["p"]
 	if p.SpentUSD != 5 || p.ReservedUSD != 2 {
 		t.Fatalf("checkpoint restore rewound financial ledger: spent=%v reserved=%v", p.SpentUSD, p.ReservedUSD)
+	}
+}
+
+func TestDigestCoversWorkspaceVerifyRiskAndEvidenceDeps(t *testing.T) {
+	a := Task{ID: "t", ProjectID: "p", State: "READY", Command: []string{"sh", "-c", "make"}, Risk: "R2", Verify: []string{"make", "test"}, Workspace: "/tmp/a"}
+	d := Digest(a)
+	for name, mutate := range map[string]func(*Task){
+		"verify":       func(t *Task) { t.Verify = []string{"true"} },
+		"workspace":    func(t *Task) { t.Workspace = "/tmp/b" },
+		"risk":         func(t *Task) { t.Risk = "R0" },
+		"mode":         func(t *Task) { t.Mode = "model" },
+		"timeout":      func(t *Task) { t.TimeoutSeconds = 9999 },
+		"evidence_dep": func(t *Task) { t.EvidenceDependencies = []string{"other"} },
+		"resource":     func(t *Task) { t.Resources = []string{"gpu"} },
+		"prompt":       func(t *Task) { t.Prompt = "different" },
+		"model":        func(t *Task) { t.Model = "other" },
+	} {
+		b := a
+		mutate(&b)
+		if Digest(b) == d {
+			t.Fatalf("%s change must invalidate the approval digest", name)
+		}
+	}
+	// Deterministic.
+	if Digest(a) != Digest(a) {
+		t.Fatal("digest must be deterministic")
 	}
 }
