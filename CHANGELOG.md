@@ -1,5 +1,14 @@
 # 📜 Changelog
 
+## 0.22.64 — 2026-12-22
+
+### Fixed — marker scanner false positives from quoted strings
+- `markerInComment` now skips quoted string literals when locating comment
+  delimiters, so markers inside `"http://..."`, `"#tag"`, or the scanner's own
+  marker-word list are no longer reported as TODO/FIXME problems by
+  workspace inspection. Test `TestMarkerInsideQuotedStringNotReported`.
+
+
 ## 0.22.63 — 2026-12-22
 
 ### Improved — doctor reports API router configuration health

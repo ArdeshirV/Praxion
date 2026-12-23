@@ -279,18 +279,36 @@ func scanMarkers(rep *Report, abs, rel, path string, lim Limits) {
 // markerInComment reports whether the marker at idx lies after a comment
 // delimiter on the same line (//, /*, or # for hash-comment languages).
 func markerInComment(text string, idx int) bool {
-	prefix := text[:idx]
-	if i := strings.Index(prefix, "//"); i >= 0 {
-		return true
-	}
-	if i := strings.Index(prefix, "/*"); i >= 0 {
-		return true
-	}
-	if i := strings.Index(prefix, "#"); i >= 0 {
-		// '#' inside a quoted string is not a comment; require it to be first
-		// non-space character or preceded by whitespace.
-		if i == 0 || prefix[i-1] == ' ' || prefix[i-1] == '\t' {
-			return true
+	// Walk the prefix tracking string literals so a comment delimiter inside
+	// a quoted string (e.g. "http://...", "#tag", or the scanner's own list
+	// of marker words) is not mistaken for a real comment.
+	inQuote := byte(0)
+	for i := 0; i < idx; i++ {
+		c := text[i]
+		if inQuote != 0 {
+			if c == '\\' && i+1 < idx {
+				i++ // skip escaped character
+				continue
+			}
+			if c == inQuote {
+				inQuote = 0
+			}
+			continue
+		}
+		switch c {
+		case '"', '\'', '`':
+			inQuote = c
+		case '/':
+			if i+1 < idx && text[i+1] == '/' {
+				return true
+			}
+			if i+1 < idx && text[i+1] == '*' {
+				return true
+			}
+		case '#':
+			if i == 0 || text[i-1] == ' ' || text[i-1] == '\t' {
+				return true
+			}
 		}
 	}
 	return false

@@ -94,3 +94,25 @@ func TestMarkerMustBeInComment(t *testing.T) {
 		t.Fatalf("only comment markers should be reported: %+v", rep.Markers)
 	}
 }
+
+func TestMarkerInsideQuotedStringNotReported(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module demo\n\ngo 1.24\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	body := "package demo\n" +
+		"var url = \"http://example.com/TODO\"\n" +
+		"var tag = \"#FIXME\"\n" +
+		"var kinds = []string{\"TODO\", \"FIXME\"}\n" +
+		"// TODO: real comment\n"
+	if err := os.WriteFile(filepath.Join(root, "a.go"), []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rep, err := Inspect(root, DefaultLimits())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Markers) != 1 || rep.Markers[0].Kind != "TODO" || rep.Markers[0].Line != 5 {
+		t.Fatalf("markers inside strings must not be reported: %+v", rep.Markers)
+	}
+}

@@ -93,6 +93,7 @@ Baseline evidence: `go build ./...` PASS, `go vet ./...` PASS,
 | SECURITY-2 | Secrets file writes refuse corrupt/unparseable files, validate path/name, enforce 0600 | P0 | VERIFIED | `TestSecretsFileSetRefusesCorruptFile`; full suite PASS |
 | OPS-2 | Cost-estimate prompt hygiene and `api experience --scope` validation | P2 | VERIFIED | cli/engine/apirouter suites PASS |
 | OPS-3 | Doctor validates and reports API router config scope, hard error on invalid local config | P2 | VERIFIED | `TestAPIConfigHealth`; full suite PASS |
+| INSPECT-1 | Marker scanner ignores comment delimiters inside quoted strings (no false TODO/FIXME findings) | P2 | VERIFIED | `TestMarkerInsideQuotedStringNotReported`; full suite PASS |
 | DOC-1 | Docs synchronized with implementation (EN + FA README, CHANGELOG, governance, runbook) | P2 | VERIFIED | updated after review (R-14) |
 | PLAT-1 | Linux runtime acceptance | P1 | VERIFIED | full Go test suite on linux/amd64 |
 | PLAT-2 | Windows/macOS runtime acceptance | P3 | NOT_TESTED | cross-compile only (`make dist`) — environment unavailable |
@@ -127,7 +128,7 @@ Status legend: NOT_STARTED / IN_PROGRESS / IMPLEMENTED / VERIFIED.
 
 ## 🏁 Final state
 
-- Version: 0.22.63
+- Version: 0.22.64
 - Git: milestone commits on main `1f94ed3`, `9740fa9`; no push performed
 - Build: `go build ./...` PASS; `go vet ./...` PASS
 - Tests: `go test ./... -count=1` PASS; `-race` PASS
