@@ -105,6 +105,7 @@ Baseline evidence: `go build ./...` PASS, `go vet ./...` PASS,
 | SECURITY-4 | Approval digest coverage verified for verify/workspace/risk/mode/timeout/evidence-deps/resources/prompt/model | P0 | VERIFIED | `TestDigestCoversWorkspaceVerifyRiskAndEvidenceDeps`; full suite PASS |
 | SECURITY-5 | Manual evidence rejects forged VERIFIED PASS for tasks; materialization workspace/link stable across reassessment and restart | P0 | VERIFIED | `TestMaterializedWorkspaceStableAcrossReassessmentAndRestart`, `TestMaterializationIsSingleTransaction`, updated API evidence test; full suite PASS |
 | SECURITY-6 | Problem API create clears client task_id/status/resolved_at; lifecycle linkage is Praxion-owned | P1 | VERIFIED | `TestCreateProblemCannotForgeTaskLinkOrStatus`; full suite PASS |
+| SECURITY-7 | Post-approval mutation of command/verify/workspace invalidates readiness (re-approval required) | P0 | VERIFIED | `TestApprovalInvalidatedByPostApprovalMutation`; full suite PASS |
 | DOC-1 | Docs synchronized with implementation (EN + FA README, CHANGELOG, governance, runbook) | P2 | VERIFIED | updated after review (R-14) |
 | PLAT-1 | Linux runtime acceptance | P1 | VERIFIED | full Go test suite on linux/amd64 |
 | PLAT-2 | Windows/macOS runtime acceptance | P3 | NOT_TESTED | cross-compile only (`make dist`) — environment unavailable |
@@ -139,7 +140,7 @@ Status legend: NOT_STARTED / IN_PROGRESS / IMPLEMENTED / VERIFIED.
 
 ## 🏁 Final state
 
-- Version: 0.22.73
+- Version: 0.22.74
 - Git: milestone commits on main `1f94ed3`, `9740fa9`; no push performed
 - Build: `go build ./...` PASS; `go vet ./...` PASS
 - Tests: `go test ./... -count=1` PASS; `-race` PASS
@@ -147,3 +148,21 @@ Status legend: NOT_STARTED / IN_PROGRESS / IMPLEMENTED / VERIFIED.
 - Remaining NOT_TESTED: native Windows/macOS runtime, real provider-side cache hits
 - DEFERRED: remote/multi-host workers (not claimed in capabilities)
 - Working tree: implementation and docs committed; `.circular/context.json` is runtime continuity (not committed)
+
+
+## Final reliability completion (0.22.74)
+
+| Requirement | Status | Evidence |
+| :--- | :--- | :--- |
+| Command execution workspace containment | ✅ VERIFIED | `TestWorkspaceContainmentAtExecutionBoundary` (traversal, symlink, root) |
+| R2/R3 approval integrity + digest coverage | ✅ VERIFIED | `TestDigestCoversWorkspaceVerifyRiskAndEvidenceDeps`, `TestApprovalInvalidatedByPostApprovalMutation` |
+| Transactional / concurrent materialization | ✅ VERIFIED | `TestMaterializationIsSingleTransaction`, `TestConcurrentMaterializationCreatesOneTask` |
+| Workspace stability across reassessment/restart | ✅ VERIFIED | `TestMaterializedWorkspaceStableAcrossReassessmentAndRestart` |
+| Evidence-gated dependencies | ✅ VERIFIED | `TestEvidenceDependencyRequiresVerifiedPassFromSameProject`, `TestE2EEvidenceDependencyGating` |
+| Manual evidence forgery rejected | ✅ VERIFIED | updated API evidence test, CLI/API validation |
+| Problem create cannot forge linkage/status | ✅ VERIFIED | `TestCreateProblemCannotForgeTaskLinkOrStatus` |
+| Circular recovery / reassessment E2E | ✅ VERIFIED | `cmd/praxion/lifecycle_e2e_test.go`, `TestSeparateProcessRestartContinuity` |
+| API Router financial/audit regression | ✅ VERIFIED | apirouter + engine tests, `-race` |
+| Native Windows/macOS runtime | ⏳ NOT_TESTED | cross-compile only |
+| Real provider-side cache hits | ⏳ NOT_TESTED | no credentials; free endpoint reported 0 cache |
+| LLM Routing Advisor / advanced stats / remote workers | 🚫 DEFERRED | not claimed in `/capabilities` |

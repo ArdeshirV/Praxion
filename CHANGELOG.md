@@ -1,5 +1,20 @@
 # 📜 Changelog
 
+## 0.22.74 — 2026-12-22
+
+### Verified — post-approval mutation invalidates readiness
+- Test `TestApprovalInvalidatedByPostApprovalMutation`: changing command,
+  verify command or workspace after approval makes the task require
+  re-approval (`Ready` returns an approval reason); unchanged approved task
+  stays ready.
+
+### Final reliability/security completion state
+- Command execution containment, evidence-gated dependencies, transactional
+  materialization, manual-evidence forgery rejection, problem linkage/client
+  status clearing, and approval digest coverage all verified; full suite,
+  race, cross-compile, doctor and Circular validation PASS.
+
+
 ## 0.22.73 — 2026-12-22
 
 ### Security — problem creation cannot assert task linkage or lifecycle status

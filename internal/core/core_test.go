@@ -743,8 +743,8 @@ func TestDigestIgnoresAttemptRuntimeButCoversPackage(t *testing.T) {
 }
 
 func TestVersionMatchesRelease(t *testing.T) {
-	if Version != "0.22.73" {
-		t.Fatalf("core.Version=%q must match VERSION 0.22.73", Version)
+	if Version != "0.22.74" {
+		t.Fatalf("core.Version=%q must match VERSION 0.22.74", Version)
 	}
 }
 
@@ -1050,5 +1050,29 @@ func TestDigestCoversWorkspaceVerifyRiskAndEvidenceDeps(t *testing.T) {
 	// Deterministic.
 	if Digest(a) != Digest(a) {
 		t.Fatal("digest must be deterministic")
+	}
+}
+
+func TestApprovalInvalidatedByPostApprovalMutation(t *testing.T) {
+	st := NewState()
+	st.Projects["p"] = Project{ID: "p", Development: "ACTIVE"}
+	tk := Task{ID: "t", ProjectID: "p", State: "READY", Risk: "R2", Command: []string{"sh", "-c", "echo safe"}, Verify: []string{"true"}}
+	tk.ApprovedDigest = Digest(tk)
+	st.Tasks["t"] = tk
+	if reason := Ready(st, st.Tasks["t"]); reason != "" {
+		t.Fatalf("approved task should be ready: %s", reason)
+	}
+	for name, mutate := range map[string]func(*Task){
+		"command":   func(x *Task) { x.Command = []string{"sh", "-c", "echo other"} },
+		"verify":    func(x *Task) { x.Verify = []string{"sh", "-c", "false"} },
+		"workspace": func(x *Task) { x.Workspace = "/tmp/other" },
+	} {
+		mod := st.Tasks["t"]
+		mutate(&mod)
+		st.Tasks["t"] = mod
+		reason := Ready(st, st.Tasks["t"])
+		if reason == "" || !strings.Contains(reason, "approval") {
+			t.Fatalf("%s mutation after approval must require re-approval, got %q", name, reason)
+		}
 	}
 }
