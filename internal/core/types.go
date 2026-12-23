@@ -10,7 +10,7 @@ import (
 	"praxion/internal/discovery"
 )
 
-const Version = "0.22.69"
+const Version = "0.22.70"
 
 type Project struct {
 	ID           string  `json:"id"`
@@ -66,40 +66,41 @@ type Subproject struct {
 	Integration  string   `json:"integration"`
 }
 type Task struct {
-	ID             string        `json:"id"`
-	ProjectID      string        `json:"project_id"`
-	SubprojectID   string        `json:"subproject_id"`
-	Title          string        `json:"title"`
-	State          string        `json:"state"`
-	Risk           string        `json:"risk"`
-	Workspace      string        `json:"workspace"`
-	Reason         string        `json:"reason"`
-	Worker         string        `json:"worker"`
-	Model          string        `json:"model"`
-	Category       string        `json:"category,omitempty"`
-	Capabilities   []string      `json:"capabilities,omitempty"`
-	MaxCostUSD     float64       `json:"max_cost_usd,omitempty"`
-	ExpectedTokens int           `json:"expected_tokens,omitempty"`
-	Mode           string        `json:"mode"` // process (default) or model
-	Prompt         string        `json:"prompt"`
-	SkillNames     []string      `json:"skill_names,omitempty"`
-	OutputPath     string        `json:"output_path"`
-	Command        []string      `json:"command"`
-	Verify         []string      `json:"verify"`
-	Dependencies   []string      `json:"dependencies"`
-	Resources      []string      `json:"resources"`
-	Priority       int           `json:"priority"`
-	TimeoutSeconds int           `json:"timeout_seconds"`
-	Retries        int           `json:"retries"`
-	MaxRetries     int           `json:"max_retries"`
-	FailureKind    string        `json:"failure_kind,omitempty"`
-	RetryAfterSecs int           `json:"retry_after_secs,omitempty"`
-	NextRetryAt    *time.Time    `json:"next_retry_at,omitempty"`
-	Continuation   *Continuation `json:"continuation,omitempty"`
-	Pid            int           `json:"pid"`
-	Host           string        `json:"host"`
-	Heartbeat      string        `json:"heartbeat"`
-	ApprovedDigest string        `json:"approved_digest"`
+	ID                   string        `json:"id"`
+	ProjectID            string        `json:"project_id"`
+	SubprojectID         string        `json:"subproject_id"`
+	Title                string        `json:"title"`
+	State                string        `json:"state"`
+	Risk                 string        `json:"risk"`
+	Workspace            string        `json:"workspace"`
+	Reason               string        `json:"reason"`
+	Worker               string        `json:"worker"`
+	Model                string        `json:"model"`
+	Category             string        `json:"category,omitempty"`
+	Capabilities         []string      `json:"capabilities,omitempty"`
+	MaxCostUSD           float64       `json:"max_cost_usd,omitempty"`
+	ExpectedTokens       int           `json:"expected_tokens,omitempty"`
+	Mode                 string        `json:"mode"` // process (default) or model
+	Prompt               string        `json:"prompt"`
+	SkillNames           []string      `json:"skill_names,omitempty"`
+	OutputPath           string        `json:"output_path"`
+	Command              []string      `json:"command"`
+	Verify               []string      `json:"verify"`
+	Dependencies         []string      `json:"dependencies"`
+	EvidenceDependencies []string      `json:"evidence_dependencies,omitempty"`
+	Resources            []string      `json:"resources"`
+	Priority             int           `json:"priority"`
+	TimeoutSeconds       int           `json:"timeout_seconds"`
+	Retries              int           `json:"retries"`
+	MaxRetries           int           `json:"max_retries"`
+	FailureKind          string        `json:"failure_kind,omitempty"`
+	RetryAfterSecs       int           `json:"retry_after_secs,omitempty"`
+	NextRetryAt          *time.Time    `json:"next_retry_at,omitempty"`
+	Continuation         *Continuation `json:"continuation,omitempty"`
+	Pid                  int           `json:"pid"`
+	Host                 string        `json:"host"`
+	Heartbeat            string        `json:"heartbeat"`
+	ApprovedDigest       string        `json:"approved_digest"`
 }
 type Evidence struct {
 	ID             string    `json:"id"`

@@ -53,6 +53,15 @@ func Validate(st State) error {
 				return err
 			}
 		}
+		for _, dep := range t.EvidenceDependencies {
+			d, ok := st.Tasks[dep]
+			if !ok || d.ProjectID != t.ProjectID {
+				return fmt.Errorf("invalid evidence dependency %s", dep)
+			}
+			if err := visit(dep); err != nil {
+				return err
+			}
+		}
 		colors[id] = 2
 		return nil
 	}
@@ -176,6 +185,23 @@ func Ready(st State, t Task) string {
 	for _, dep := range t.Dependencies {
 		if st.Tasks[dep].State != "COMPLETED" {
 			return "dependency incomplete: " + dep
+		}
+	}
+	for _, dep := range t.EvidenceDependencies {
+		d, ok := st.Tasks[dep]
+		if !ok || d.ProjectID != t.ProjectID {
+			return "evidence dependency unknown: " + dep
+		}
+		verified := false
+		for _, ev := range st.Evidence {
+			if ev.TaskID == dep && ev.ProjectID == t.ProjectID && ev.Outcome == "PASS" &&
+				(ev.Classification == "VERIFIED" || ev.Source == "verification") {
+				verified = true
+				break
+			}
+		}
+		if !verified {
+			return "evidence dependency unsatisfied: " + dep
 		}
 	}
 	// Subproject-level dependencies gate every task in the dependent

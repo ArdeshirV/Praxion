@@ -982,6 +982,7 @@ func (a *App) cmdTask(args []string) int {
 		expectedTokens := fs.Int("expected-tokens", 0, "estimated total tokens for api routing")
 		verify := fs.String("verify", "", "independent verification command")
 		dep := fs.String("dep", "", "comma-separated task ids this depends on")
+		evdep := fs.String("evidence-dep", "", "comma-separated task ids whose verified PASS evidence is required")
 		priority := fs.Int("priority", 2, "0..3, lower runs first")
 		risk := fs.String("risk", "R1", "R0..R3")
 		timeout := fs.Int("timeout", 300, "execution timeout seconds")
@@ -1024,7 +1025,7 @@ func (a *App) cmdTask(args []string) int {
 				MaxCostUSD: *maxCost, ExpectedTokens: *expectedTokens,
 				SkillNames: splitCSV(*skillNames),
 				Command:    parseArgv(*command), Verify: parseArgv(*verify),
-				Dependencies: splitCSV(*dep), Resources: splitCSV(*resource),
+				Dependencies: splitCSV(*dep), EvidenceDependencies: splitCSV(*evdep), Resources: splitCSV(*resource),
 				MaxRetries: a.cfg.MaxRetries,
 			}
 			if t.Workspace == "" && *workspace != "" {

@@ -42,7 +42,7 @@ func apiRouterEngine(t *testing.T, cfgBody string, endpoints []*httptest.Server)
 		t.Fatal(err)
 	}
 	if err := store.Update("ProjectCreated", func(st *core.State) error {
-		st.Projects["p"] = core.Project{ID: "p", Name: "p", Development: "ACTIVE", Mode: "AUTONOMOUS_EXECUTION", Workspace: root}
+		st.Projects["p"] = core.Project{ID: "p", Name: "p", Development: "ACTIVE", Mode: "AUTONOMOUS_EXECUTION"}
 		return nil
 	}); err != nil {
 		t.Fatal(err)

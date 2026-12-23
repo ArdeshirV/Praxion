@@ -216,3 +216,41 @@ func TestE2EDependencyUnlocksAfterCompletion(t *testing.T) {
 		t.Fatalf("dependency order violated: %q", b)
 	}
 }
+
+func TestE2EEvidenceDependencyGating(t *testing.T) {
+	e := newE2E(t)
+	e.must("project", "create", "--name", "e2eev", "--objective", "evidence gating")
+	ws := filepath.Join(e.dir, "wsev")
+	if err := os.MkdirAll(ws, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	a := firstToken(e.must("task", "create", "--project", "e2eev", "--title", "producer",
+		"--command", "sh -c 'echo A >> ev.txt'", "--verify", "sh -c 'test -f ev.txt'",
+		"--workspace", ws, "--ready"))
+	b := firstToken(e.must("task", "create", "--project", "e2eev", "--title", "consumer",
+		"--command", "sh -c 'echo B >> ev.txt'", "--verify", "sh -c 'test -f ev.txt'",
+		"--workspace", ws, "--evidence-dep", a, "--ready"))
+	// First cycle: producer executes (verify produces VERIFIED evidence);
+	// consumer must wait until that evidence exists.
+	out := e.must("run", "--project", "e2eev", "--parallel", "2")
+	if e.taskState(a) != "COMPLETED" {
+		t.Fatalf("producer not completed: %s", out)
+	}
+	// In the same run loop eligibility may re-evaluate after A completes; if
+	// B did not run yet, a second cycle must make it eligible.
+	if e.taskState(b) != "COMPLETED" {
+		e.must("run", "--project", "e2eev", "--parallel", "2")
+	}
+	if e.taskState(b) != "COMPLETED" {
+		t.Fatalf("consumer did not complete after verified producer evidence: %s", e.taskState(b))
+	}
+	// Consumer must not have run before producer produced evidence: order file.
+	data, err := os.ReadFile(filepath.Join(ws, "ev.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(string(data)) != "A\nB" {
+		t.Fatalf("evidence dependency order violated: %q", data)
+	}
+	_ = b
+}

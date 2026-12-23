@@ -1,5 +1,30 @@
 # 📜 Changelog
 
+## 0.22.70 — 2026-12-22
+
+### Security — workspace containment at the execution boundary
+- `validateTaskWorkspace` rejects empty/root workspaces and any task workspace
+  that resolves outside an explicitly configured project workspace, including
+  symlink escape (canonical path resolution for existing and not-yet-created
+  paths). Rejected tasks move to WAITING with an explicit reason; the command
+  never runs (tests with traversal, symlink and root cases).
+
+### Added — evidence-gated task dependencies
+- Task `evidence_dependencies` (CLI `--evidence-dep`): a task is ready only
+  when the referenced same-project task has verified PASS evidence
+  (`classification VERIFIED` or `source verification`). Completion alone,
+  unverified/inferred evidence, wrong project or missing task do not unlock it.
+  Validated for project ownership and cycle detection.
+- E2E scenario confirms producer runs first and consumer executes only after
+  verified evidence exists.
+
+### Verified — transactional and concurrent materialization
+- Requirement/problem materialization persists task creation and source
+  linkage in a single journaled `Store.Update` transaction (crash-safe, no
+  orphan task); concurrent reassessment creates exactly one task and converges
+  on the same linkage (test added).
+
+
 ## 0.22.69 — 2026-12-22
 
 ### Fixed — materialized problem transitions and stable workspaces

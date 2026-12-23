@@ -139,3 +139,15 @@ to the `SUPERSEDED` state with an explicit reason and evidence reference;
 genuine findings stay active; unreproducible locations remain unchanged
 (absence of reproduction is not evidence of false positive). Re-evaluation is
 idempotent and preserves original records.
+
+
+## Execution containment and evidence dependencies
+
+`validateTaskWorkspace` runs at the execution boundary: task workspaces are
+rejected when empty, the filesystem root, or outside an explicitly configured
+project workspace after symlink canonicalization; nothing executes there.
+Tasks support `evidence_dependencies`: readiness requires the referenced
+same-project task to have verified PASS evidence, not merely COMPLETED state.
+Requirement/problem materialization creates the task and links the source in
+one journaled transaction, so concurrent or interrupted runs create at most
+one task.

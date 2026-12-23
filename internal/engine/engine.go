@@ -633,6 +633,17 @@ func (e Engine) executeTask(ctx context.Context, h harness.Harness, projectID st
 	if timeout <= 0 {
 		timeout = 300
 	}
+	// Workspace containment at the execution boundary: a task may only run in
+	// its authorized workspace, never in the filesystem root or outside an
+	// explicitly configured project workspace directory.
+	projectWS := ""
+	if st, _, lerr := e.Store.Load(); lerr == nil {
+		projectWS = st.Projects[projectID].Workspace
+	}
+	if err := validateTaskWorkspace(e.CircularRoot(), projectWS, t.Workspace); err != nil {
+		e.releaseInfrastructureFailure(t.ID, "workspace rejected: "+err.Error())
+		return TaskReport{TaskID: t.ID, Outcome: "ERROR", Detail: err.Error()}
+	}
 	// The executor owns workspace provisioning: an isolated directory per task.
 	if err := os.MkdirAll(t.Workspace, 0o755); err != nil {
 		e.releaseInfrastructureFailure(t.ID, "workspace provisioning failed: "+err.Error())
