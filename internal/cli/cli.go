@@ -1539,6 +1539,9 @@ func (a *App) cmdEvidence(args []string) int {
 		default:
 			exitErr(fmt.Errorf("invalid --classification %q (expected VERIFIED, INFERRED, ASSUMED, UNKNOWN, NOT_TESTED, BLOCKED)", *classification))
 		}
+		if *task != "" && strings.EqualFold(*classification, "VERIFIED") && strings.EqualFold(*outcome, "PASS") {
+			exitErr(errors.New("manual evidence cannot claim VERIFIED for a task; run a verification command or record a weaker classification"))
+		}
 		if *task != "" {
 			st, _, lerr := a.store.Load()
 			if lerr != nil {

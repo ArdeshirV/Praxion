@@ -121,3 +121,74 @@ func TestConcurrentMaterializationCreatesOneTask(t *testing.T) {
 		t.Fatalf("expected exactly one materialized task, got %d", count)
 	}
 }
+
+func TestMaterializedWorkspaceStableAcrossReassessmentAndRestart(t *testing.T) {
+	e, p := newEngine(t)
+	if err := e.Store.Update("Req", func(st *core.State) error {
+		st.Requirements["r1"] = core.Requirement{ID: "r1", ProjectID: p, Description: "work", Command: []string{"sh", "-c", "true"}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.ReassessProject(p, "first"); err != nil {
+		t.Fatal(err)
+	}
+	st, _, _ := e.Store.Load()
+	tid := st.Requirements["r1"].TaskID
+	ws := st.Tasks[tid].Workspace
+	if ws == "" {
+		t.Fatal("materialized task has no workspace")
+	}
+	// Repeated reassessment must not change workspace or create a new task.
+	if _, err := e.ReassessProject(p, "second"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.ReassessProject(p, "third"); err != nil {
+		t.Fatal(err)
+	}
+	st2, _, _ := e.Store.Load()
+	if st2.Tasks[tid].Workspace != ws || st2.Requirements["r1"].TaskID != tid {
+		t.Fatalf("workspace/link changed across reassessment: %q -> %q", ws, st2.Tasks[tid].Workspace)
+	}
+	// Reopen the same database to simulate process restart.
+	e2 := Engine{Store: core.Store{Path: e.Store.Path}, Cfg: e.Cfg}
+	st3, _, err := e2.Store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st3.Tasks[tid].Workspace != ws {
+		t.Fatalf("workspace changed across restart: %q -> %q", ws, st3.Tasks[tid].Workspace)
+	}
+	if count := len(st3.Tasks); count != 1 {
+		t.Fatalf("unexpected task count: %d", count)
+	}
+}
+
+func TestMaterializationIsSingleTransaction(t *testing.T) {
+	e, p := newEngine(t)
+	if err := e.Store.Update("Req", func(st *core.State) error {
+		st.Requirements["r1"] = core.Requirement{ID: "r1", ProjectID: p, Description: "work", Command: []string{"sh", "-c", "true"}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.ReassessProject(p, "tx"); err != nil {
+		t.Fatal(err)
+	}
+	st, _, _ := e.Store.Load()
+	tid := st.Requirements["r1"].TaskID
+	// Task and linkage must be consistent: never a task without linkage or a
+	// linkage without task.
+	if _, ok := st.Tasks[tid]; !ok {
+		t.Fatalf("linked task %s missing", tid)
+	}
+	found := 0
+	for _, tk := range st.Tasks {
+		if tk.ProjectID == p {
+			found++
+		}
+	}
+	if found != 1 {
+		t.Fatalf("orphaned materialized task(s): %d", found)
+	}
+}

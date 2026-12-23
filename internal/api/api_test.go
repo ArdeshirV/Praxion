@@ -764,15 +764,23 @@ func TestManualTaskCompletionRequiresVerifiedEvidence(t *testing.T) {
 	if resp.StatusCode != http.StatusBadRequest {
 		t.Fatalf("COMPLETED without verified evidence must 400, got %d", resp.StatusCode)
 	}
+	// A client cannot forge VERIFIED PASS evidence for a task.
 	resp, _ = do(t, ts, "POST", "/evidence", map[string]any{
-		"project_id": pid, "task_id": id, "claim": "manual ver", "level": "E2", "outcome": "PASS", "classification": "VERIFIED",
+		"project_id": pid, "task_id": id, "claim": "forged ver", "level": "E2", "outcome": "PASS", "classification": "VERIFIED",
+	})
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("manual VERIFIED task evidence must be rejected, got %d", resp.StatusCode)
+	}
+	// A weaker manual observation is accepted but does not unlock COMPLETED.
+	resp, _ = do(t, ts, "POST", "/evidence", map[string]any{
+		"project_id": pid, "task_id": id, "claim": "manual observation", "level": "E2", "outcome": "PASS", "classification": "INFERRED",
 	})
 	if resp.StatusCode != http.StatusCreated {
-		t.Fatalf("evidence: %d", resp.StatusCode)
+		t.Fatalf("manual inferred evidence: %d", resp.StatusCode)
 	}
-	resp, body := do(t, ts, "POST", "/tasks/"+id+"/state", map[string]any{"to": "COMPLETED"})
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("COMPLETED with verified evidence must succeed: %d %v", resp.StatusCode, body)
+	resp, _ = do(t, ts, "POST", "/tasks/"+id+"/state", map[string]any{"to": "COMPLETED"})
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("COMPLETED with only inferred evidence must still 400, got %d", resp.StatusCode)
 	}
 }
 

@@ -1,5 +1,21 @@
 # 📜 Changelog
 
+## 0.22.72 — 2026-12-22
+
+### Security — manual evidence cannot forge VERIFIED task evidence
+- Manual evidence registration via CLI/API rejects `classification=VERIFIED`
+  with `outcome=PASS` for a task; engine-produced verification evidence is the
+  only path to VERIFIED task evidence. Weaker manual observations are still
+  accepted and do not unlock COMPLETED. API test updated.
+
+### Verified — materialization workspace and transaction integrity
+- Reassessment is idempotent for materialized tasks: repeated reassessment and
+  database reopen keep the same task ID, link and workspace; exactly one task
+  exists with no orphan. Tests
+  `TestMaterializedWorkspaceStableAcrossReassessmentAndRestart`,
+  `TestMaterializationIsSingleTransaction`.
+
+
 ## 0.22.71 — 2026-12-22
 
 ### Verified — approval digest covers every security-relevant task property

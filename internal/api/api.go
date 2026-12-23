@@ -1153,6 +1153,12 @@ func (s *Server) createEvidence(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, fmt.Errorf("invalid classification %q (expected VERIFIED, INFERRED, ASSUMED, UNKNOWN, NOT_TESTED, BLOCKED)", req.Classification))
 		return
 	}
+	// A client cannot self-assert VERIFIED PASS evidence for a task; that
+	// classification is produced by the execution/verification engine.
+	if req.TaskID != "" && strings.EqualFold(req.Classification, "VERIFIED") && strings.EqualFold(req.Outcome, "PASS") {
+		writeErr(w, http.StatusBadRequest, errors.New("manual evidence cannot claim VERIFIED for a task; run a verification command or record a weaker classification"))
+		return
+	}
 	var ev core.Evidence
 	err = s.Store.Update("EvidenceRecorded", func(st *core.State) error {
 		ev = core.Evidence{
