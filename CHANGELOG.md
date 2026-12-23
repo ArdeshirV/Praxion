@@ -1,5 +1,21 @@
 # 📜 Changelog
 
+## 0.22.66 — 2026-12-22
+
+### Fixed — inspection marker precision and out-of-scope re-evaluation
+- Comment-marker detection now requires the marker to begin the comment
+  content (after optional spaces/simple punctuation), so prose such as
+  "a TODO/FIXME marker" in explanatory comments is not reported.
+- Historical finding re-evaluation marks findings from files outside the
+  current product-source marker scope (docs/tests/config scanned by the former
+  scanner) as superseded with a scope reason; line-shifted historical records
+  whose marker word is no longer at the recorded line remain inconclusive and
+  are preserved.
+- Praxion self-project re-evaluation result: 31 superseded, 9 historical
+  records preserved as inconclusive (stale line numbers after source edits).
+- Tests: `TestMarkerInProseCommentNotReported`.
+
+
 ## 0.22.65 — 2026-12-22
 
 ### Added — historical inspection finding re-evaluation (INSPECT-1)

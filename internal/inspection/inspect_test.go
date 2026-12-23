@@ -139,3 +139,29 @@ func TestMarkerInsideMultilineRawStringNotReported(t *testing.T) {
 		t.Fatalf("multiline raw string markers must be ignored: %+v", rep.Markers)
 	}
 }
+
+func TestMarkerInProseCommentNotReported(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module demo\n\ngo 1.24\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	body := "package demo\n" +
+		"// Marker is a TODO/FIXME/HACK/XXX marker found in source.\n" +
+		"// TODO: real comment marker\n" +
+		"// TODO later\n"
+	if err := os.WriteFile(filepath.Join(root, "a.go"), []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rep, err := Inspect(root, DefaultLimits())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Markers) != 2 {
+		t.Fatalf("prose mentions must not be reported; got %+v", rep.Markers)
+	}
+	for _, m := range rep.Markers {
+		if m.Line == 2 {
+			t.Fatalf("marker inside prose comment must be ignored: %+v", m)
+		}
+	}
+}

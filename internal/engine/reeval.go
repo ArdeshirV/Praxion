@@ -52,7 +52,17 @@ func (e Engine) ReevaluateInspectionFindings(projectID string) (ReevalResult, er
 			continue
 		}
 		res.Checked++
-		present, falsePositive, reason := inspection.RecheckMarker(p.Workspace, kind, file, line)
+		var present, falsePositive bool
+		var reason string
+		if !inspection.IsMarkerSource(file) {
+			// The finding was produced by the earlier scanner that also scanned
+			// documentation/test/config files; those are outside the current
+			// marker scope and can no longer be findings from inspection.
+			present, falsePositive = false, true
+			reason = "file is outside the current marker scan scope (documentation, tests and config are no longer scanned)"
+		} else {
+			present, falsePositive, reason = inspection.RecheckMarker(p.Workspace, kind, file, line)
+		}
 		switch {
 		case present:
 			res.Genuine = append(res.Genuine, pr.ID)
@@ -65,7 +75,11 @@ func (e Engine) ReevaluateInspectionFindings(projectID string) (ReevalResult, er
 			}
 			_ = e.Store.UpdateProblem(pr.ID, "ProblemReevaluated", func(q *core.Problem) error {
 				if q.RootCause == "" {
-					q.RootCause = "former lexical marker scanner treated comment delimiters inside quoted strings as comments"
+					if inspection.IsMarkerSource(file) {
+						q.RootCause = "former lexical marker scanner treated comment delimiters inside quoted strings as comments"
+					} else {
+						q.RootCause = "former workspace scanner included files outside the current product-source marker scope"
+					}
 				}
 				return nil
 			})

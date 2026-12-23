@@ -189,6 +189,16 @@ func Inspect(root string, lim Limits) (Report, error) {
 	return rep, nil
 }
 
+// IsMarkerSource reports whether a relative path is within the current marker
+// scanning scope (product source files; documentation, tests and config are
+// excluded since the corrected scanner). It is used to re-evaluate findings
+// produced by the earlier, broader scanner.
+func IsMarkerSource(rel string) bool {
+	base := filepath.Base(filepath.FromSlash(rel))
+	ext := strings.ToLower(filepath.Ext(base))
+	return isSourceForMarkers(ext, base)
+}
+
 // isSourceForMarkers reports whether a file is executable source suitable for
 // TODO/FIXME marker scanning (documentation and tests are excluded).
 func isSourceForMarkers(ext, name string) bool {
@@ -293,8 +303,12 @@ func scanMarkers(rep *Report, abs, rel, path string, lim Limits) {
 func markerInComment(text string, idx int) bool {
 	// Walk the prefix tracking string literals so a comment delimiter inside
 	// a quoted string (e.g. "http://...", "#tag", or the scanner's own list
-	// of marker words) is not mistaken for a real comment.
+	// of marker words) is not mistaken for a real comment. The marker must
+	// also be the first word of the comment (after optional spaces or
+	// punctuation like ":", "-", "*"), so prose such as "a TODO/FIXME marker"
+	// in an explanatory comment is not reported.
 	inQuote := byte(0)
+	commentStart := -1
 	for i := 0; i < idx; i++ {
 		c := text[i]
 		if inQuote != 0 {
@@ -312,18 +326,32 @@ func markerInComment(text string, idx int) bool {
 			inQuote = c
 		case '/':
 			if i+1 < idx && text[i+1] == '/' {
-				return true
-			}
-			if i+1 < idx && text[i+1] == '*' {
-				return true
+				commentStart = i + 2
+				i = idx // line comment starts here; no need to scan further
+			} else if i+1 < idx && text[i+1] == '*' {
+				commentStart = i + 2
 			}
 		case '#':
 			if i == 0 || text[i-1] == ' ' || text[i-1] == '\t' {
-				return true
+				commentStart = i + 1
 			}
 		}
+		if commentStart >= 0 && i >= idx-1 {
+			break
+		}
 	}
-	return false
+	if commentStart < 0 {
+		return false
+	}
+	// Everything between the comment delimiter and the marker must be
+	// whitespace or simple punctuation (start-of-comment marker).
+	for _, r := range text[commentStart:idx] {
+		if r == ' ' || r == '\t' || r == ':' || r == '-' || r == '*' || r == '(' || r == '[' || r == '#' {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 // advanceLexicalState updates cross-line block-comment and backtick raw-string
